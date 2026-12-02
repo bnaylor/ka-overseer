@@ -117,9 +117,11 @@ def validate_ask(rec):
             errs.append("a veto needs expires")
         else:
             try:
-                parse_iso(exp)
+                aware = parse_iso(exp).tzinfo is not None
             except (ValueError, AttributeError):
-                errs.append("expires must be an ISO time")
+                aware = False
+            if not aware:
+                errs.append("expires must be an ISO time with a Z or UTC offset")
 
     for field, text in (("summary", summary), ("body", body)):
         for pat in _BAD_PHRASES:
@@ -258,7 +260,11 @@ def sync(conn, attention_ids, now):
     now_dt = parse_iso(now)
     for row in conn.execute("SELECT id, expires, attention_id FROM items WHERE status != 'closed'").fetchall():
         reason = None
-        if row["expires"] and parse_iso(row["expires"]) <= now_dt:
+        try:
+            lapsed = bool(row["expires"]) and parse_iso(row["expires"]) <= now_dt
+        except (ValueError, TypeError, AttributeError):
+            lapsed = False  # a malformed or naive time must not stop the other rows from closing
+        if lapsed:
             reason = "expired"
         elif row["attention_id"] and row["attention_id"] not in attention_ids:
             reason = "overtaken"

@@ -156,3 +156,19 @@ def test_cache_roundtrip(conn):
 def test_parse_id():
     assert inbox.parse_id("I-12") == 12 and inbox.parse_id("12") == 12
     assert inbox.parse_id("x") is None and inbox.parse_id("I-") is None
+
+
+def test_validate_rejects_naive_or_malformed_expires():
+    for exp in ("2026-12-03T00:00:00", "garbage"):
+        errs = inbox.validate_ask(ask(type="veto", options=None, recommended=None, recommended_why=None,
+                                      expires=exp))
+        assert any("expires" in e for e in errs)
+
+
+def test_sync_skips_bad_expires_and_closes_others(conn):
+    veto = dict(type="veto", options=None, recommended=None, recommended_why=None)
+    inbox.create_item(conn, ask(expires="2026-12-03T00:00:00", **veto), NOW, validate=False)
+    inbox.create_item(conn, ask(expires="garbage", **veto), NOW, validate=False)
+    inbox.create_item(conn, ask(expires="2026-12-01T00:00:00Z", **veto), NOW)
+    assert inbox.sync(conn, set(), NOW) == [3]
+    assert inbox.get_item(conn, 1)["status"] == "open"
