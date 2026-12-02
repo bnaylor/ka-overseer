@@ -221,11 +221,16 @@ Then, only if relevant, one line starting "WATCH:" for anything that contradicts
 """
 
 
+def _safe_json(obj):
+    # json.dumps leaves < and > alone; escape them so untrusted text can't close <pr_data> early.
+    return json.dumps(obj, indent=1).replace("<", "\\u003c").replace(">", "\\u003e")
+
+
 def summarize(raw, since, model):
     bundle = build_bundle(raw)
     if since:
         bundle["commits_after_my_pending_review_unreviewed"] = since
-    prompt = PROMPT.format(me=bundle["my_login"], data=json.dumps(bundle, indent=1))
+    prompt = PROMPT.format(me=bundle["my_login"], data=_safe_json(bundle))
     with tempfile.TemporaryDirectory() as d:  # neutral cwd: no project settings/CLAUDE.md
         out = RUN(
             ["claude", "-p", "--model", model, "--tools", "", "--no-session-persistence",
@@ -247,10 +252,9 @@ def approve(n, repo, me, f, body):
         gh("-X", "POST", f"repos/{repo}/pulls/{n}/reviews/{p['id']}/events",
            "-f", "event=APPROVE", "-f", f"body={text}")
     else:
-        r = RUN(["gh", "pr", "review", str(n), "-R", repo, "--approve", "--body", body],
-                capture_output=True, text=True)
-        if r.returncode != 0:
-            raise RuntimeError(r.stderr.strip())
+        # pin to the head the human saw, not whatever head exists at click time
+        gh("-X", "POST", f"repos/{repo}/pulls/{n}/reviews",
+           "-f", f"commit_id={f['head']}", "-f", "event=APPROVE", "-f", f"body={body}")
     # read back: the pending review keeps its own commit; a new review lands on head
     reviews = gh(f"repos/{repo}/pulls/{n}/reviews", paginate=True)
     want = (lambda r: r["id"] == p["id"]) if p else (
