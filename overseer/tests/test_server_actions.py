@@ -328,6 +328,48 @@ def test_approve_bare_attention_item(srv, fake_lgtm, no_wake):
         made = inbox.list_items(conn)[0]
         assert made["attention_id"] == LGTM_ATT["id"]
         assert inbox.get_item(conn, made["id"])["replies"][0]["kind"] == "approve"
+    assert body["approved"] is True and body["recorded"] is True
+
+
+def test_approve_reports_success_when_item_closed_during_approve(srv, fake_lgtm, monkeypatch, capsys):
+    """GitHub approved; the item closing meanwhile must not turn that into a refusal on the page."""
+    n = _lgtm_item(srv)
+    real = lgtm.approve
+
+    def approve_then_close(*a):
+        out = real(*a)
+        with srv.db() as conn:
+            inbox.close_item(conn, n, "done", "2026-12-02T11:00:00Z")
+        return out
+    monkeypatch.setattr(lgtm, "approve", approve_then_close)
+    h = srv.login()
+    status, _, body = srv.request("POST", f"/api/items/I-{n}/approve", {"confirm": True, "head": HEAD}, headers=h)
+    assert status == 200, body
+    assert body["approved"] is True and body["recorded"] is False
+    assert body["text"] == "approved #3348 at bbbbbbbb (head aaaaaaaa)" and body["reason"] == "item closed"
+    assert len(fake_lgtm.approvals) == 1
+    with srv.db() as conn:
+        assert inbox.get_item(conn, n)["replies"] == []
+    assert "approved #3348" in capsys.readouterr().err
+
+
+def test_approve_reports_success_when_bare_item_swept_during_approve(srv, fake_lgtm, monkeypatch):
+    _write_state(srv.app, [LGTM_ATT])
+    h = srv.login()
+    ref = "A:" + LGTM_ATT["id"]
+    srv.request("GET", f"/api/items/{ref}/lgtm", headers=h)
+    real = lgtm.approve
+
+    def approve_then_sweep(*a):
+        out = real(*a)
+        _write_state(srv.app, [])
+        return out
+    monkeypatch.setattr(lgtm, "approve", approve_then_sweep)
+    status, _, body = srv.request("POST", f"/api/items/{ref}/approve", {"confirm": True, "head": HEAD}, headers=h)
+    assert status == 200, body
+    assert body["approved"] is True and body["recorded"] is False and body["reason"]
+    with srv.db() as conn:
+        assert inbox.list_items(conn) == []
 
 
 def test_summary_cached_per_head(srv, fake_lgtm):

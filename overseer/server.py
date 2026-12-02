@@ -526,7 +526,20 @@ class App:
             text = f"approved #{pr} at {res['commit'][:8]}"
             if res["commit"] != res["head"]:
                 text += f" (head {res['head'][:8]})"
-            return self.reply(item_ref, "approve", text=text)
+            # GitHub has approved by now. If the item closed, or a bare item's attention entry changed or was
+            # swept, during the gh calls, that must not read as a refusal: report it approved but unrecorded.
+            try:
+                rec = self.reply(item_ref, "approve", text=text)
+            except inbox.ClosedItem:
+                reason = "item closed"
+            except Changed as e:
+                reason = str(e)
+            except KeyError:
+                reason = "item gone"
+            else:
+                return {"approved": True, "recorded": True, "text": rec["text"], "reply_id": rec["id"]}
+            sys.stderr.write(f"approve: {text} on GitHub, but no reply was recorded for {item_ref}: {reason}\n")
+            return {"approved": True, "recorded": False, "text": text, "reason": reason}
 
     # -- live events
 
@@ -817,8 +830,7 @@ class _Handler(BaseHTTPRequestHandler):
             raise BadRequest("confirm must be true or false")
         if not (isinstance(head, str) and head):
             raise BadRequest("head (the full head SHA shown) is required")
-        rec = self.app.approve(ref, confirm, head)
-        self._json(200, {"reply_id": rec["id"], "text": rec["text"]})
+        self._json(200, self.app.approve(ref, confirm, head))
 
     @route("GET", "/api/events")
     def api_events(self):
