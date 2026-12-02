@@ -1,0 +1,158 @@
+import pytest
+
+import inbox
+
+NOW = "2026-12-02T10:00:00Z"
+BODY = "## Background\nThe widget build is red on main after the merge.\n\n## Detail\nmore"
+
+
+def ask(**kw):
+    rec = {"type": "decision", "summary": "Pick a fix for the red build", "body": BODY,
+           "options": [{"label": "A", "text": "revert the merge"}, {"label": "B", "text": "forward fix"}],
+           "recommended": "A", "recommended_why": "fastest way to green", "session": "worker-1", "pr": 5}
+    rec.update(kw)
+    return rec
+
+
+@pytest.fixture
+def conn(tmp_path):
+    return inbox.connect(str(tmp_path / "inbox.db"))
+
+
+def test_valid_decision_creates_item(conn):
+    assert inbox.create_item(conn, ask(), NOW) == 1
+    assert inbox.get_item(conn, 1)["status"] == "open"
+    assert inbox.display_id(1) == "I-1"
+
+
+@pytest.mark.parametrize("rec,frag", [
+    (ask(body="no heading here"), "Background"),
+    (ask(body="## Background\n\n## Next\nx"), "Background"),
+    (ask(options=[{"label": "A", "text": "x"}, {"label": "B", "text": ""}]), "option"),
+    (ask(recommended="Z"), "recommended"),
+    (ask(recommended_why=""), "recommended_why"),
+    (ask(options=[{"label": "A", "text": "x"}], recommended=None, recommended_why=None), "2 options"),
+    (ask(type="command", options=None, recommended=None, recommended_why=None,
+         commands=[{"cmd": "ls"}]), "why_human"),
+    (ask(type="veto", options=None, recommended=None, recommended_why=None), "expires"),
+    (ask(summary="two\nlines"), "summary"),
+    (ask(body=BODY + "\nsee above"), "see above"),
+    (ask(body=BODY + "\nQ57"), "Q57"),
+    (ask(body=BODY + "\nI-3"), "I-3"),
+])
+def test_validate_rejects_thin_items(rec, frag):
+    errs = inbox.validate_ask(rec)
+    assert errs and any(frag in e for e in errs)
+
+
+def test_validate_accepts_good_command_and_veto():
+    assert inbox.validate_ask(ask(type="command", options=None, recommended=None, recommended_why=None,
+                                  commands=[{"cmd": "ls", "why_human": "needs your login"}])) == []
+    assert inbox.validate_ask(ask(type="veto", options=None, recommended=None, recommended_why=None,
+                                  expires="2026-12-03T00:00:00Z")) == []
+
+
+def test_create_item_raises_on_invalid(conn):
+    with pytest.raises(ValueError, match="Background"):
+        inbox.create_item(conn, ask(body="nope"), NOW)
+    assert inbox.create_item(conn, ask(body="nope"), NOW, validate=False, source="auto") == 1
+
+
+def test_reply_marks_answered_and_closed_refuses(conn):
+    inbox.create_item(conn, ask(), NOW)
+    r = inbox.add_reply(conn, 1, "option", NOW, option="A")
+    assert r["kind"] == "option" and r["option"] == "A"
+    assert inbox.get_item(conn, 1)["status"] == "answered"
+    assert len(inbox.get_item(conn, 1)["replies"]) == 1
+    assert inbox.close_item(conn, 1, "done", NOW) is True
+    with pytest.raises(inbox.ClosedItem):
+        inbox.add_reply(conn, 1, "text", NOW, text="late")
+
+
+def test_sign_verify_roundtrip_and_tamper(conn):
+    inbox.create_item(conn, ask(), NOW)
+    r = inbox.add_reply(conn, 1, "text", NOW, text="go", run={"step": 1})
+    key = b"k" * 32
+    sig = inbox.sign(key, r)
+    assert inbox.verify(key, r, sig)
+    assert not inbox.verify(key, dict(r, text="stop"), sig)
+    assert not inbox.verify(b"x" * 32, r, sig)
+    inbox.set_sig(conn, r["id"], sig)
+    row = inbox.unconsumed(conn)[0]
+    assert row["sig"] == sig and inbox.verify(key, row, row["sig"])  # sqlite row signs like the in-memory one
+
+
+def test_sync_expires_and_overtakes(conn):
+    inbox.create_item(conn, ask(type="veto", options=None, recommended=None, recommended_why=None,
+                                expires="2026-12-01T00:00:00Z"), NOW)
+    inbox.create_item(conn, ask(attention_id="w:waiting-human:-"), NOW)
+    inbox.create_item(conn, ask(attention_id="w:keep:-"), NOW)
+    closed = inbox.sync(conn, {"w:keep:-"}, NOW)
+    assert sorted(closed) == [1, 2]
+    assert inbox.get_item(conn, 1)["closed_reason"] == "expired"
+    assert inbox.get_item(conn, 2)["closed_reason"] == "overtaken"
+    assert inbox.get_item(conn, 3)["status"] == "open"
+
+
+def test_merge_attention_adds_bare_items():
+    att = [{"id": "rm:lgtm-wanted:3348", "kind": "lgtm-wanted", "what": "review PR 3348", "session": "rm",
+            "pr": 3348, "since": NOW},
+           {"id": "d:main-red:1", "kind": "main-red", "what": "main red", "session": "d", "pr": None,
+            "since": NOW}]
+    items = [{"id": 4, "attention_id": "d:main-red:1"}]
+    out = inbox.merge_attention(items, att)
+    assert len(out) == 2
+    s = out[1]
+    assert s["id"] == "A:rm:lgtm-wanted:3348" and s["type"] == "lgtm" and s["bare"] is True
+    assert s["summary"] == "review PR 3348" and s["status"] == "open"
+
+
+def test_rev_bumps_on_write(conn):
+    r0 = inbox.rev(conn)
+    inbox.create_item(conn, ask(), NOW)
+    r1 = inbox.rev(conn)
+    inbox.add_reply(conn, 1, "ack", NOW)
+    assert r0 < r1 < inbox.rev(conn)
+
+
+def test_unconsumed_then_consumed(conn):
+    inbox.create_item(conn, ask(), NOW)
+    a = inbox.add_reply(conn, 1, "option", NOW, option="A")
+    b = inbox.add_reply(conn, 1, "text", NOW, text="hi")
+    got = inbox.unconsumed(conn)
+    assert [g["id"] for g in got] == [a["id"], b["id"]]
+    assert got[0]["summary"] == "Pick a fix for the red build" and got[0]["session"] == "worker-1"
+    assert got[0]["pr"] == 5
+    inbox.mark_consumed(conn, [a["id"]])
+    assert [g["id"] for g in inbox.unconsumed(conn)] == [b["id"]]
+
+
+def test_runs_latest_per_step(conn):
+    inbox.create_item(conn, ask(type="command", options=None, recommended=None, recommended_why=None,
+                                commands=[{"cmd": "ls", "why_human": "w"}]), NOW)
+    r1 = inbox.record_run(conn, 1, 0, "ls", NOW)
+    inbox.finish_run(conn, r1, 1, "boom", NOW)
+    r2 = inbox.record_run(conn, 1, 0, "ls", NOW)
+    inbox.finish_run(conn, r2, 0, "ok", NOW)
+    inbox.mark_run_sent(conn, r2)
+    run = inbox.get_item(conn, 1)["runs"][0]
+    assert run["id"] == r2 and run["exit_code"] == 0 and run["sent"] == 1
+
+
+def test_list_items_newest_first_and_filter(conn):
+    for _ in range(3):
+        inbox.create_item(conn, ask(), NOW)
+    inbox.close_item(conn, 2, "done", NOW)
+    assert [i["id"] for i in inbox.list_items(conn)] == [3, 1]
+    assert [i["id"] for i in inbox.list_items(conn, ("closed",))] == [2]
+
+
+def test_cache_roundtrip(conn):
+    assert inbox.cache_get(conn, 5, "abc") is None
+    inbox.cache_put(conn, 5, "abc", "does a thing", NOW)
+    assert inbox.cache_get(conn, 5, "abc") == "does a thing"
+
+
+def test_parse_id():
+    assert inbox.parse_id("I-12") == 12 and inbox.parse_id("12") == 12
+    assert inbox.parse_id("x") is None and inbox.parse_id("I-") is None
