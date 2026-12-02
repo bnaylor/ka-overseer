@@ -61,3 +61,35 @@ def test_sessions_in_a_configured_checkout_are_in_scope_whatever_their_name():
                  {"pid": 13, "cwd": "/home/dev/src/iris", "kind": "interactive", "startedAt": 1790000000000, "sessionId": "i", "name": "iris-7e", "status": "idle"}]
     names = [a["name"] for a in R.filter_roster(raw)]
     assert "sessions-p1-59" in names and "iris-7e" not in names and "home" not in names
+
+
+def _notify_with(monkeypatch, have, tmux=False):
+    calls = []
+    monkeypatch.setattr(R.shutil, "which", lambda name: f"/usr/bin/{name}" if name in have else None)
+    monkeypatch.setattr(R.subprocess, "run", lambda cmd, **kw: calls.append(cmd))
+    if tmux:
+        monkeypatch.setenv("TMUX", "/tmp/tmux-1/default,1,0")
+    else:
+        monkeypatch.delenv("TMUX", raising=False)
+    R.notify("Overseer", 'worker-1 is "waiting"')
+    return calls
+
+
+def test_notify_prefers_osascript_then_notify_send(monkeypatch):
+    calls = _notify_with(monkeypatch, {"osascript", "notify-send"})
+    assert calls[0][0] == "osascript" and '\\"waiting\\"' in calls[0][2]
+    assert _notify_with(monkeypatch, {"notify-send", "tmux"}, tmux=True) == [["notify-send", "Overseer", 'worker-1 is "waiting"']]
+
+
+def test_notify_falls_back_to_tmux_then_a_bell(monkeypatch, capsys):
+    calls = _notify_with(monkeypatch, {"tmux"}, tmux=True)
+    assert calls == [["tmux", "display-message", "-d", "10000", 'Overseer: worker-1 is "waiting"']]
+    assert capsys.readouterr().err == "\a"
+    assert _notify_with(monkeypatch, {"tmux"}) == []           # tmux installed but not inside a tmux session
+    assert capsys.readouterr().err == '\aNOTIFY Overseer: worker-1 is "waiting"\n'
+
+
+def test_notify_none_stays_silent(monkeypatch, capsys):
+    monkeypatch.setitem(R.CFG, "notify", "none")
+    assert _notify_with(monkeypatch, {"osascript"}) == []
+    assert capsys.readouterr().err == ""

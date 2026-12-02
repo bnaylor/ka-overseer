@@ -3,6 +3,7 @@ import argparse
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 from datetime import datetime, timezone
@@ -55,9 +56,19 @@ def newly_waiting(prev, cur):
 
 
 def notify(title, text):
-    safe = lambda s: s.replace("\\", "\\\\").replace('"', '\\"')
-    subprocess.run(["osascript", "-e", f'display notification "{safe(text)}" with title "{safe(title)}"'],
-                   capture_output=True)
+    if CFG.get("notify") == "none":
+        return
+    if shutil.which("osascript"):
+        safe = lambda s: s.replace("\\", "\\\\").replace('"', '\\"')
+        subprocess.run(["osascript", "-e", f'display notification "{safe(text)}" with title "{safe(title)}"'],
+                       capture_output=True)
+    elif shutil.which("notify-send"):
+        subprocess.run(["notify-send", title, text], capture_output=True)
+    elif os.environ.get("TMUX") and shutil.which("tmux"):
+        subprocess.run(["tmux", "display-message", "-d", "10000", f"{title}: {text}"], capture_output=True)
+        print("\a", end="", file=sys.stderr, flush=True)
+    else:  # headless host: a bell, and the dashboard and attention list carry it
+        print(f"\aNOTIFY {title}: {text}", file=sys.stderr)
 
 
 def main(argv=None):
