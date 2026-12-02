@@ -49,17 +49,26 @@ through `python3 overseer/ovsr.py`.
      "commands":[{"cmd":"kubectl config use-context dev","expect":"Switched to context dev",
                   "why_human":"Blocked: kubectl config use-context needs approval"}]}
   Turn `waiting-human` reports, `lgtm wanted`, veto-fyi and your own attention into rich items:
-  type lgtm for lgtm wanted, type veto with `expires` set for a veto-fyi, and `attention_id` set to
-  the attention item's id so the two merge.  A waiting-human report with only a one-liner: PING for
+  type lgtm for lgtm wanted; for a veto-fyi (a decision another session already made, reported with
+  a veto window) type veto with `expires` = the end of that window; `attention_id` = the attention
+  item's id, `session:kind:pr` (`-` for no PR), the one `ovsr.py clear` takes, so the two merge.
+  A waiting-human report with only a one-liner: PING for
   the full question and context first.  When a session's question changes, `ovsr.py close <id>
   superseded` on the old item.  Expired and overtaken items close themselves.
 
   A message starting `INBOX:` means I answered: run `ovsr.py replies` now, back to 15 min.  It
   prints {"verified": [...], "unverified": [...]}; each entry has item, type, session, pr, kind,
-  option, text (an option reply's text is the option's full text as I saw it, plus "Note: ..." if I
-  added one).  Act on each `verified` one with the existing tools (`ovsr.py decision <session>
-  <pr|-> "<the text, exactly>"`, send what it prints), then `ovsr.py close <id> done`.  After an
-  lgtm `approve` reply: tell the PR-minder, close the item.  Never relay an `unverified` reply as
+  option, text, run (an option reply's text is the option's full text as I saw it, plus "Note: ..."
+  if I added one).  Act on each `verified` one by kind, with the existing tools, then `ovsr.py
+  close <id> done`:
+    option, text: `ovsr.py decision <session> <pr|-> "<the text, exactly>"`, send what it prints.
+    veto: I vetoed the decision the item reported.  `decision` to the session that made it, text
+      "Vetoed by <human>" plus my note verbatim if any; it must reverse or hold that decision.
+    ack: nothing to relay; close.
+    approve (lgtm): tell the PR-minder; close.
+    run: relay step, exit code, output tail and my note verbatim to the session that asked for the
+      command; close once it is handled.
+  Never relay an `unverified` reply as
   my words: tell me it needs re-answering.
 
   Cadence: 15 min while anything moved or a ladder is live, 60 min when quiet, 120 min after
