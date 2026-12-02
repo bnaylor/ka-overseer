@@ -68,11 +68,40 @@ Requirements: macOS for `osascript` notifications (set `"notify"` to anything el
 disable), Python 3.11+ with no third-party packages, `gh` logged in, and a Claude Code with
 cross-session messaging (`ListAgents`, `SendMessage`, `claude agents --json`).
 
+## Inbox
+
+Optional. A localhost web page where the Overseer queues what needs you: decisions with options and a
+recommendation, lgtm requests, vetoes, notices, and commands only you may run. The Overseer files each
+with `ovsr.py ask` (JSON on stdin; the brief shows the fields), you answer in the browser, and it is
+woken with `INBOX: N new replies - run ovsr.py replies`. Replies are signed; it relays only verified
+ones, word for word. Without the server nothing changes: sessions still ask in their own terminal.
+
+```
+python3 overseer/server.py set-password     # once; prompts twice, stores a hash
+python3 overseer/server.py serve            # own tmux pane; 127.0.0.1:8787, or --port N
+gcloud compute ssh <vm> -- -L 8787:localhost:8787   # from your laptop, if it runs on a VM
+```
+
+Then open http://localhost:8787. Waking the Overseer uses its session file under `claude_sessions_dir`;
+set `inbox_tmux_target` (e.g. `overseer:0.0`) for a tmux fallback when a note goes unread. `ovsr.py
+inbox [<id>]` lists or shows items in the terminal; `ovsr.py close <id> done|overtaken|expired|superseded`
+closes one. The server has no TLS and refuses any host but 127.0.0.1. Keys are in `overseer/config.example.json`.
+
+Threat model: agent sessions run as you, so they can curl the server and edit its files. The password
+(hash only on disk), CSRF checks, the Host check, in-memory snapshots of what you were shown, and replies
+signed with an in-memory key stop them acting as you; a session could still kill or restart the server,
+or lock the login for five minutes.
+
 ## Layout
 
 | Path | What |
 | --- | --- |
-| `overseer/ovsr.py` | the CLI: `tick`, `report`, `intro`, `sent`, `assign`, `retire`, `clear`, `rule`, `attention`, `rebuild`, `drift` |
+| `overseer/ovsr.py` | the CLI: `tick`, `report`, `intro`, `sent`, `assign`, `retire`, `clear`, `rule`, `attention`, `rebuild`, `drift`, `ask`, `inbox`, `replies`, `close` |
+| `overseer/inbox.py` | the inbox: sqlite items, replies, runs; `ask` validation |
+| `overseer/server.py`, `overseer/auth.py`, `overseer/md.py`, `overseer/static/` | the localhost inbox server (`serve`, `set-password`), its login and sessions, markdown rendering, and the page |
+| `overseer/wake.py` | wakes the Overseer with an `INBOX:` note when replies arrive |
+| `overseer/lgtm.py` | the lgtm view: PR summary via `claude -p`, and the approve at the head shown |
+| `overseer/runner.py` | runs an item's commands on your click, with live output |
 | `overseer/state.py` | the state model and every mutation; `state.json` is the single source of truth |
 | `overseer/report.py` | the report parser |
 | `overseer/signals.py` | the escalation engine, a pure function over state |
