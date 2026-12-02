@@ -19,7 +19,7 @@ CREATE TABLE IF NOT EXISTS items(id INTEGER PRIMARY KEY AUTOINCREMENT, created T
     session TEXT, pr INTEGER, summary TEXT, body TEXT, options TEXT, recommended TEXT, recommended_why TEXT,
     commands TEXT, expires TEXT, attention_id TEXT, source TEXT, status TEXT, closed_reason TEXT);
 CREATE TABLE IF NOT EXISTS replies(id INTEGER PRIMARY KEY AUTOINCREMENT, item_id INTEGER, ts TEXT, kind TEXT,
-    option TEXT, text TEXT, run TEXT, sig TEXT, consumed INTEGER DEFAULT 0);
+    option TEXT, text TEXT, run TEXT, sig TEXT, consumed INTEGER DEFAULT 0, context TEXT);
 CREATE TABLE IF NOT EXISTS runs(id INTEGER PRIMARY KEY AUTOINCREMENT, item_id INTEGER, step INTEGER, cmd TEXT,
     started TEXT, finished TEXT, exit_code INTEGER, output_tail TEXT, sent INTEGER DEFAULT 0);
 CREATE TABLE IF NOT EXISTS lgtm_cache(pr INTEGER, head TEXT, summary TEXT, ts TEXT, PRIMARY KEY (pr, head));
@@ -45,6 +45,9 @@ def connect(path):
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode=WAL")
     conn.executescript(SCHEMA)
+    cols = {r["name"] for r in conn.execute("PRAGMA table_info(replies)")}
+    if "context" not in cols:  # databases made before replies carried the item they answer
+        conn.execute("ALTER TABLE replies ADD COLUMN context TEXT")
     conn.commit()
     return conn
 
@@ -153,8 +156,9 @@ def _decode(row):
 
 def _decode_reply(row):
     d = dict(row)
-    if isinstance(d.get("run"), str):
-        d["run"] = json.loads(d["run"])
+    for f in ("run", "context"):
+        if isinstance(d.get(f), str):
+            d[f] = json.loads(d[f])
     return d
 
 
@@ -193,18 +197,29 @@ def list_items(conn, statuses=("open", "answered")):
     return [_decode(r) for r in rows]
 
 
-def add_reply(conn, n, kind, now, *, option=None, text=None, run=None):
+def add_reply(conn, n, kind, now, *, option=None, text=None, run=None, key=None, context=None):
+    """With key, the row is signed in the same transaction as the insert: no reader ever sees it unsigned.
+    context is the item as the human saw it (type, session, pr, summary, attention_id); it is signed too."""
     item = conn.execute("SELECT status FROM items WHERE id = ?", (n,)).fetchone()
     if item is None:
         raise KeyError(n)
     if item["status"] == "closed":
         raise ClosedItem(display_id(n))
-    cur = conn.execute("INSERT INTO replies(item_id, ts, kind, option, text, run) VALUES(?,?,?,?,?,?)",
-                       (n, now, kind, option, text, None if run is None else json.dumps(run)))
-    conn.execute("UPDATE items SET status = 'answered', updated = ? WHERE id = ? AND status = 'open'", (now, n))
-    _bump(conn)
-    conn.commit()
-    return _decode_reply(conn.execute("SELECT * FROM replies WHERE id = ?", (cur.lastrowid,)).fetchone())
+    try:
+        cur = conn.execute("INSERT INTO replies(item_id, ts, kind, option, text, run, context) VALUES(?,?,?,?,?,?,?)",
+                           (n, now, kind, option, text, None if run is None else json.dumps(run),
+                            None if context is None else json.dumps(context)))
+        rid = cur.lastrowid
+        if key is not None:
+            row = _decode_reply(conn.execute("SELECT * FROM replies WHERE id = ?", (rid,)).fetchone())
+            conn.execute("UPDATE replies SET sig = ? WHERE id = ?", (sign(key, row), rid))
+        conn.execute("UPDATE items SET status = 'answered', updated = ? WHERE id = ? AND status = 'open'", (now, n))
+        _bump(conn)
+        conn.commit()
+    except BaseException:
+        conn.rollback()
+        raise
+    return _decode_reply(conn.execute("SELECT * FROM replies WHERE id = ?", (rid,)).fetchone())
 
 
 def set_sig(conn, reply_id, sig):
@@ -214,11 +229,10 @@ def set_sig(conn, reply_id, sig):
 
 
 def reply_payload(reply):
-    run = reply.get("run")
-    if isinstance(run, str):
-        run = json.loads(run)
     body = {k: reply.get(k) for k in ("id", "item_id", "ts", "kind", "option", "text")}
-    body["run"] = run
+    for f in ("run", "context"):
+        v = reply.get(f)
+        body[f] = json.loads(v) if isinstance(v, str) else v
     return json.dumps(body, sort_keys=True, separators=(",", ":")).encode()
 
 
@@ -232,7 +246,7 @@ def verify(key, reply, sig):
 
 def unconsumed(conn):
     rows = conn.execute(
-        "SELECT r.*, i.summary, i.session, i.pr FROM replies r JOIN items i ON i.id = r.item_id"
+        "SELECT r.*, i.type, i.summary, i.session, i.pr FROM replies r JOIN items i ON i.id = r.item_id"
         " WHERE r.consumed = 0 ORDER BY r.id")
     return [_decode_reply(r) for r in rows]
 

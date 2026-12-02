@@ -471,7 +471,7 @@ def cmd_inbox(p, a):
     return 0
 
 
-_REPLY_ROW_KEYS = ("id", "item_id", "ts", "kind", "option", "text", "run")
+_REPLY_ROW_KEYS = ("id", "item_id", "ts", "kind", "option", "text", "run", "context")
 
 
 def cmd_replies(p, a):
@@ -481,9 +481,12 @@ def cmd_replies(p, a):
         rows = I.unconsumed(conn)
         for r in rows:
             ok = verify_remote({k: r[k] for k in _REPLY_ROW_KEYS}, r["sig"], CFG["inbox_port"])
-            entry = {"item": I.display_id(r["item_id"]), "summary": r["summary"], "session": r["session"],
-                     "pr": r["pr"], "kind": r["kind"], "option": r["option"], "text": r["text"],
-                     "run": r["run"], "ts": r["ts"]}
+            # Who the answer is for comes from the signed context (the item as the human saw it), not the
+            # items row, which any local process can edit. The join is only for rows written without one.
+            about = r["context"] if isinstance(r.get("context"), dict) else r
+            entry = {"item": I.display_id(r["item_id"]), "type": about.get("type"), "summary": about.get("summary"),
+                     "session": about.get("session"), "pr": about.get("pr"), "kind": r["kind"],
+                     "option": r["option"], "text": r["text"], "run": r["run"], "ts": r["ts"]}
             if ok:
                 verified.append(entry)
             else:

@@ -86,6 +86,31 @@ def test_replies_server_down(tmp_path, monkeypatch, capsys):
     assert out["verified"] == [] and {r["why"] for r in out["unverified"]} == {"server not running"}
 
 
+def test_replies_take_session_from_signed_context(tmp_path, monkeypatch, capsys):
+    d = setup(tmp_path, monkeypatch)
+    c = conn_for(d)
+    inbox.create_item(c, ASK, "2026-01-01T00:00:00Z")
+    ctx = {"type": "decision", "session": "planner", "pr": 6538, "summary": "Pick a merge order", "attention_id": None}
+    inbox.add_reply(c, 1, "text", "2026-01-01T00:01:00Z", text="go", key=b"k" * 32, context=ctx)
+    c.execute("UPDATE items SET session = 'worker-evil', pr = 1, summary = 'other' WHERE id = 1")
+    c.commit()
+    seen = []
+    monkeypatch.setattr(ovsr, "verify_remote", lambda reply, sig, port: seen.append(reply) or True)
+    assert run(d, ["replies"], monkeypatch) == 0
+    got = json.loads(capsys.readouterr().out)["verified"][0]
+    assert (got["session"], got["pr"], got["summary"], got["type"]) == ("planner", 6538, "Pick a merge order", "decision")
+    assert seen[0]["context"] == ctx  # the context goes to the server for verification with the rest
+
+
+def test_replies_without_context_fall_back_to_item(tmp_path, monkeypatch, capsys):
+    d = setup(tmp_path, monkeypatch)
+    _two_replies(d)
+    monkeypatch.setattr(ovsr, "verify_remote", lambda reply, sig, port: True)
+    run(d, ["replies"], monkeypatch)
+    got = json.loads(capsys.readouterr().out)["verified"][0]
+    assert (got["session"], got["pr"], got["type"]) == ("planner", 6538, "decision")
+
+
 def test_close(tmp_path, monkeypatch):
     d = setup(tmp_path, monkeypatch)
     run(d, ["ask"], monkeypatch, ASK)

@@ -82,6 +82,20 @@ def test_sign_verify_roundtrip_and_tamper(conn):
     assert row["sig"] == sig and inbox.verify(key, row, row["sig"])  # sqlite row signs like the in-memory one
 
 
+def test_add_reply_with_key_signs_in_the_insert(conn, tmp_path):
+    inbox.create_item(conn, ask(), NOW)
+    key = b"k" * 32
+    r = inbox.add_reply(conn, 1, "text", NOW, text="go", run={"step": 1}, key=key)
+    assert r["sig"] and inbox.verify(key, r, r["sig"])
+    other = inbox.connect(str(tmp_path / "inbox.db"))  # a fresh reader sees the row already signed
+    try:
+        row = inbox.unconsumed(other)[0]
+        assert row["id"] == r["id"] and inbox.verify(key, row, row["sig"])
+    finally:
+        other.close()
+    assert inbox.add_reply(conn, 1, "ack", NOW)["sig"] is None  # no key: unsigned, as before
+
+
 def test_sync_expires_and_overtakes(conn):
     inbox.create_item(conn, ask(type="veto", options=None, recommended=None, recommended_why=None,
                                 expires="2026-12-01T00:00:00Z"), NOW)
@@ -172,3 +186,21 @@ def test_sync_skips_bad_expires_and_closes_others(conn):
     inbox.create_item(conn, ask(expires="2026-12-01T00:00:00Z", **veto), NOW)
     assert inbox.sync(conn, set(), NOW) == [3]
     assert inbox.get_item(conn, 1)["status"] == "open"
+
+
+def test_connect_adds_context_to_old_replies_table(tmp_path):
+    import sqlite3
+    p = tmp_path / "old.db"
+    old = sqlite3.connect(p)
+    old.execute("CREATE TABLE replies(id INTEGER PRIMARY KEY AUTOINCREMENT, item_id INTEGER, ts TEXT, kind TEXT,"
+                " option TEXT, text TEXT, run TEXT, sig TEXT, consumed INTEGER DEFAULT 0)")
+    old.commit()
+    old.close()
+    c = inbox.connect(p)
+    try:
+        inbox.create_item(c, ask(), NOW)
+        r = inbox.add_reply(c, 1, "ack", NOW, key=b"k" * 32, context={"session": "worker-1"})
+        assert r["context"] == {"session": "worker-1"} and inbox.verify(b"k" * 32, r, r["sig"])
+        assert not inbox.verify(b"k" * 32, dict(r, context={"session": "other"}), r["sig"])
+    finally:
+        c.close()

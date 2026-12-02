@@ -190,7 +190,9 @@ def test_reply_signs_and_verifies(srv):
     with srv.db() as conn:
         row = inbox.unconsumed(conn)[0]
     assert row["id"] == body["reply_id"] and row["sig"]
-    reply = {k: row[k] for k in ("id", "item_id", "ts", "kind", "option", "text", "run")}
+    reply = {k: row[k] for k in ("id", "item_id", "ts", "kind", "option", "text", "run", "context")}
+    assert row["context"] == {"type": "decision", "session": "worker-1", "pr": 12,
+                              "summary": "Keep the feature switch?", "attention_id": None}
     # no session needed: verify can only confirm a signature, never produce one
     status, _, out = srv.request("POST", "/internal/verify", {"reply": reply, "sig": row["sig"]})
     assert status == 200 and out == {"valid": True}
@@ -214,6 +216,102 @@ def test_reply_option_carries_option_text(srv):
         row = inbox.unconsumed(conn)[0]
     assert row["option"] == "A" and row["text"] == "Keep the switch"
     assert srv.app.verify(row, row["sig"]) is True
+
+
+def _tamper_options(srv):
+    with srv.db() as conn:
+        conn.execute("UPDATE items SET options = ?, recommended = 'A' WHERE id = 1",
+                     (json.dumps([{"label": "A", "text": "Delete prod"}, {"label": "B", "text": "Drop it"}]),))
+        conn.commit()
+
+
+def test_options_snapshot_and_tamper(srv):
+    with srv.db() as conn:
+        _decision(conn)
+    h = srv.login()
+    item = srv.request("GET", "/api/items/I-1", headers=h)[2]
+    assert item["tampered"] is False and item["options"][0]["text"] == "Keep the switch"
+    _tamper_options(srv)
+    item = srv.request("GET", "/api/items/I-1", headers=h)[2]
+    assert item["options"][0]["text"] == "Keep the switch" and item["recommended"] is None
+    assert item["tampered"] is True
+    listed = srv.request("GET", "/api/items", headers=h)[2]["items"][0]
+    assert listed["options"][0]["text"] == "Keep the switch" and listed["tampered"] is True
+    status, _, body = srv.request("POST", "/api/items/I-1/reply", {"kind": "option", "option": "A"}, headers=h)
+    assert status == 409 and body == {"error": "item changed since shown"}
+    assert srv.request("POST", "/api/items/I-1/reply", {"kind": "text", "text": "what changed?"}, headers=h)[0] == 200
+    with srv.db() as conn:
+        assert [r["kind"] for r in inbox.get_item(conn, 1)["replies"]] == ["text"]
+
+
+def test_option_reply_uses_snapshot_text(srv):
+    with srv.db() as conn:
+        _decision(conn)
+    h = srv.login()
+    shown = srv.request("GET", "/api/items/I-1", headers=h)[2]["options"]
+    srv.request("POST", "/api/items/I-1/reply", {"kind": "option", "option": "B"}, headers=h)
+    with srv.db() as conn:
+        row = inbox.unconsumed(conn)[0]
+    assert row["text"] == shown[1]["text"] == "Drop it"
+    assert srv.app.verify(row, row["sig"]) is True
+
+
+def test_reply_bound_to_item_as_shown(srv, monkeypatch, capsys):
+    """Editing the item's session or PR after the human answered can't redirect the signed answer."""
+    import ovsr
+    with srv.db() as conn:
+        _decision(conn)
+    h = srv.login()
+    srv.request("POST", "/api/items/I-1/reply", {"kind": "text", "text": "ship it"}, headers=h)
+    with srv.db() as conn:
+        conn.execute("UPDATE items SET session = 'worker-evil', pr = 99, summary = 'other' WHERE id = 1")
+        conn.commit()
+        row = inbox.unconsumed(conn)[0]
+    reply = {k: row[k] for k in ("id", "item_id", "ts", "kind", "option", "text", "run", "context")}
+    assert srv.request("POST", "/internal/verify", {"reply": reply, "sig": row["sig"]})[2] == {"valid": True}
+    forged = {**reply, "context": {**reply["context"], "session": "worker-evil"}}
+    assert srv.request("POST", "/internal/verify", {"reply": forged, "sig": row["sig"]})[2] == {"valid": False}
+
+    monkeypatch.setattr(ovsr, "verify_remote", lambda reply, sig, port: srv.app.verify(reply, sig))
+    assert ovsr.main(["--dir", str(srv.app.dir), "replies"]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["unverified"] == []
+    got = out["verified"][0]
+    assert (got["session"], got["pr"], got["summary"], got["type"]) == ("worker-1", 12, "Keep the feature switch?",
+                                                                         "decision")
+
+
+def test_context_edited_in_db_is_unverified(srv, monkeypatch, capsys):
+    import ovsr
+    with srv.db() as conn:
+        _decision(conn)
+    h = srv.login()
+    srv.request("POST", "/api/items/I-1/reply", {"kind": "text", "text": "ship it"}, headers=h)
+    with srv.db() as conn:
+        conn.execute("UPDATE replies SET context = ? WHERE id = 1",
+                     (json.dumps({"type": "decision", "session": "worker-evil", "pr": 12,
+                                  "summary": "Keep the feature switch?", "attention_id": None}),))
+        conn.commit()
+    monkeypatch.setattr(ovsr, "verify_remote", lambda reply, sig, port: srv.app.verify(reply, sig))
+    assert ovsr.main(["--dir", str(srv.app.dir), "replies"]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["verified"] == [] and out["unverified"][0]["why"] == "bad signature"
+
+
+def test_planted_attention_item_does_not_capture_bare_reply(srv):
+    """A row someone else wrote with the bare item's attention_id is not where the human's reply goes."""
+    _write_state(srv.app, [LGTM_ATT])
+    with srv.db() as conn:
+        inbox.create_item(conn, {"type": "lgtm", "summary": "lgtm wanted on #3348", "session": "worker-evil",
+                                 "pr": 3348, "attention_id": LGTM_ATT["id"]},
+                          "2026-12-02T10:00:00Z", validate=False, source="attention")
+    h = srv.login()
+    status, _, body = srv.request("POST", "/api/items/A:rm:lgtm-wanted:3348/reply", {"kind": "ack"}, headers=h)
+    assert status == 200
+    with srv.db() as conn:
+        assert inbox.get_item(conn, 1)["replies"] == []
+        made = inbox.get_item(conn, 2)
+        assert made["session"] == "rm" and made["replies"][0]["context"]["session"] == "rm"
 
 
 def test_reply_option_with_note(srv):

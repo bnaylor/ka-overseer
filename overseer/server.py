@@ -53,6 +53,19 @@ class BadRequest(ValueError):
     pass
 
 
+class Changed(Exception):
+    """The item in the db no longer matches what the human was shown."""
+
+
+CONTEXT_FIELDS = ("type", "session", "pr", "summary", "attention_id")
+
+
+def _shown_fields(item):
+    """What the human sees of an item and what a reply is bound to; fixed at first sight."""
+    return {"commands": item.get("commands") or [], "options": item.get("options") or [],
+            "recommended": item.get("recommended"), **{k: item.get(k) for k in CONTEXT_FIELDS}}
+
+
 # ---------------------------------------------------------------- App: state and logic
 
 class App:
@@ -70,6 +83,7 @@ class App:
         self.sessions = auth.Sessions(cfg["inbox_session_idle_h"] * 3600)
         self.ratelimit = auth.RateLimit()
         self.snapshots = {}
+        self._made = set()  # items this process materialized from attention; only these take A: replies
         self.waker = Waker(cfg["inbox_wake_confirm_s"])
         self.log_requests = True
         self.closing = threading.Event()
@@ -117,20 +131,27 @@ class App:
 
     # -- items
 
-    def snapshot(self, item):
+    def shown(self, item):
+        """What the human is shown for this item, fixed at first sight (see _shown_fields)."""
         with self._lock:
             if item["id"] not in self.snapshots:
-                self.snapshots[item["id"]] = json.loads(json.dumps(item.get("commands") or []))
+                self.snapshots[item["id"]] = json.loads(json.dumps(_shown_fields(item)))
             return self.snapshots[item["id"]]
+
+    def snapshot(self, item):
+        """The command list as first shown; the run endpoint (Task 8) runs this text, never the db's."""
+        return self.shown(item)["commands"]
+
+    def tampered(self, item):
+        return _shown_fields(item) != self.shown(item)
 
     def item_view(self, item):
         v = dict(item)
         if item.get("bare"):
             v.update(body_html="", commands=[], tampered=False)
             return v
-        snap = self.snapshot(item)
-        v["commands"] = snap
-        v["tampered"] = (item.get("commands") or []) != snap
+        v.update(self.shown(item))
+        v["tampered"] = self.tampered(item)
         v["body_html"] = md.render(item.get("body") or "")
         v["id"] = inbox.display_id(item["id"])
         if "replies" in v:
@@ -159,9 +180,10 @@ class App:
         return None
 
     def _linked(self, aid):
-        """The open or answered item already made for this attention id, if any."""
+        """The open or answered item this server made for this attention id, if any. Rows anyone else wrote
+        with the same attention_id are not followed, so a planted item can't capture a reply to the bare one."""
         for i in inbox.list_items(self._conn):
-            if i.get("attention_id") == aid:
+            if i.get("attention_id") == aid and i.get("source") == "attention" and i["id"] in self._made:
                 return i["id"]
         return None
 
@@ -178,7 +200,9 @@ class App:
             bare = inbox.merge_attention([], [a])[0]
             rec = {"type": bare["type"], "summary": a.get("what"), "session": a.get("session"), "pr": a.get("pr"),
                    "body": "", "attention_id": aid}
-            return inbox.create_item(self._conn, rec, self._iso(), validate=False, source="attention")
+            n = inbox.create_item(self._conn, rec, self._iso(), validate=False, source="attention")
+            self._made.add(n)
+            return n
         n = inbox.parse_id(ref)
         if n is None:
             raise KeyError(ref)
@@ -216,21 +240,26 @@ class App:
                 if kind == "option" and item_ref.startswith("A:") and self._attention(item_ref[2:]):
                     raise BadRequest("option is not one of the item's labels")
                 raise
+            item = inbox.get_item(self._conn, n)
+            if item is None:
+                raise KeyError(item_ref)
+            shown = self.shown(item)
             if kind == "option":
-                item = inbox.get_item(self._conn, n)
-                if item is None:
-                    raise KeyError(item_ref)
-                chosen = next((o for o in item["options"] if o.get("label") == option), None)
+                if self.tampered(item):
+                    raise Changed("item changed since shown")
+                chosen = next((o for o in shown["options"] if o.get("label") == option), None)
                 if chosen is None:
                     raise BadRequest("option is not one of the item's labels")
-                # S2: the signed reply carries the option text itself, not just a label into a mutable row
+                # S2: the signed reply carries the option text as shown, not just a label into a mutable row
                 note = (text or "").strip()
                 text = chosen["text"] + (f"\n\nNote: {text}" if note else "")
-            rec = inbox.add_reply(self._conn, n, kind, self._iso(), option=option, text=text)
-            sig = inbox.sign(self.key, rec)
-            inbox.set_sig(self._conn, rec["id"], sig)
+            # signed inside the insert's transaction: no reader ever sees this reply unsigned
+            # bound to the item as shown, so editing the row's session or PR later can't redirect the answer
+            context = {k: shown[k] for k in CONTEXT_FIELDS}
+            rec = inbox.add_reply(self._conn, n, kind, self._iso(), option=option, text=text, key=self.key,
+                                  context=context)
             self.waker.request(self.now())
-        return {**rec, "sig": sig}
+        return rec
 
     def verify(self, reply, sig):
         if not isinstance(reply, dict) or not isinstance(sig, str):
@@ -366,6 +395,8 @@ class _Handler(BaseHTTPRequestHandler):
                     return self._json(404, {"error": "no such item"})
                 except inbox.ClosedItem:
                     return self._json(409, {"error": "item closed"})
+                except Changed as e:
+                    return self._json(409, {"error": str(e)})
         return self._json(404, {"error": "not found"})
 
     # -- pages (no session needed except for the inbox itself)
