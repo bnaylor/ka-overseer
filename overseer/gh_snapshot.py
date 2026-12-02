@@ -15,10 +15,10 @@ REPO = CFG["repo"]
 GATING_BOT = CFG["gating_bot"]
 ADVISORY_BOT = CFG["advisory_bot"]
 ROUND_CAP = int(CFG["round_cap"])
-PR_FIELDS = "title,headRefOid,headRefName,url,state,isDraft,mergeable,labels,reviews,reviewRequests,statusCheckRollup,updatedAt,commits,comments"
+PR_FIELDS = "author,title,headRefOid,headRefName,url,state,isDraft,mergeable,labels,reviews,reviewRequests,statusCheckRollup,updatedAt,commits,comments"
 THREADS_QUERY = ("query($o:String!,$r:String!,$n:Int!,$after:String){repository(owner:$o,name:$r)"
                  "{pullRequest(number:$n){reviewThreads(first:100,after:$after)"
-                 "{nodes{isResolved} pageInfo{hasNextPage endCursor}}}}}")
+                 "{nodes{isResolved comments(last:1){nodes{author{login}}}} pageInfo{hasNextPage endCursor}}}}}")
 GOOD = {"SUCCESS", "SKIPPED", "NEUTRAL"}
 BAD = {"FAILURE", "ERROR", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED", "STARTUP_FAILURE"}
 
@@ -31,6 +31,13 @@ def _run(cmd):
 
 
 IGNORED_CONTEXTS = set(CFG["ignored_check_contexts"])  # e.g. tide: merge-pool state, PENDING until merge, not a CI check
+# Check runs (by name) whose red is not the owner's stall: e.g. an alert scan that is not required on the
+# default branch and stays red on known false positives until an admin dismisses them.
+IGNORED_CHECK_NAMES = set(CFG.get("ignored_check_names") or ())
+# A test copy (a do-not-merge twin opened only to run CI under different settings) is never meant to merge: no pings for it.
+TEST_COPY = re.compile(CFG["test_copy_pattern"], re.I) if CFG.get("test_copy_pattern") else None
+# A review or comment that carries /lgtm or /approve on its own line is an approval, whatever else it says.
+APPROVES = re.compile(r"^\s*/(lgtm|approve)\s*$", re.I | re.M)
 
 
 def _latest_runs(rollup):
@@ -47,7 +54,8 @@ def _latest_runs(rollup):
 
 
 def checks_state(rollup):
-    rollup = _latest_runs([c for c in (rollup or []) if c.get("context") not in IGNORED_CONTEXTS])
+    rollup = _latest_runs([c for c in (rollup or []) if c.get("context") not in IGNORED_CONTEXTS
+                           and c.get("name") not in IGNORED_CHECK_NAMES])
     if not rollup:
         return "none"
     red = pending = False
@@ -66,10 +74,19 @@ def checks_state(rollup):
     return "red" if red else "pending" if pending else "green"
 
 
+AUTOMATION_COMMENTERS = set(CFG.get("automation_commenters") or ())
+
+
+def _automation(login):
+    return login.endswith("[bot]") or login in AUTOMATION_COMMENTERS
+
+
 def last_activity(pr):
     """The latest real event: a commit, a comment, or a review. updatedAt moves for invisible reasons."""
     events = [c.get("committedDate") for c in pr.get("commits") or []]
-    events += [c.get("createdAt") for c in pr.get("comments") or []]
+    # Automation comments (CI notices, coverage, approval notifiers) aren't work the owner did or must answer,
+    # so they don't count as movement; bot *reviews* still do, since findings need a reply.
+    events += [c.get("createdAt") for c in pr.get("comments") or [] if not _automation((c.get("author") or {}).get("login") or "")]
     events += [r.get("submittedAt") for r in pr.get("reviews") or []]
     events = [e for e in events if e]
     return max(events) if events else pr.get("updatedAt")
@@ -118,6 +135,8 @@ def human_blocker(pr):
         if at <= last_commit:
             continue
         body = r.get("body") or ""
+        if APPROVES.search(body):
+            continue
         if r.get("state") == "CHANGES_REQUESTED" or (r.get("state") == "COMMENTED" and BLOCKING.search(body)):
             if found is None or at > found["at"]:
                 found = {"login": login, "at": at, "state": r.get("state"), "url": pr.get("url")}
@@ -130,18 +149,40 @@ def human_blocker(pr):
         if at <= last_commit or c.get("authorAssociation") not in TRUSTED_ASSOCIATIONS:
             continue
         body = c.get("body") or ""
-        if (SESSION_POST and SESSION_POST.search(body)) or not BLOCKING.search(body):
+        if (SESSION_POST and SESSION_POST.search(body)) or APPROVES.search(body) or not BLOCKING.search(body):
             continue
         if found is None or at > found["at"]:
             found = {"login": login, "at": at, "state": "COMMENT", "url": pr.get("url")}
     return found
 
 
+# Logins whose reply on a thread means the owner side answered it (e.g. the account the sessions post as);
+# the PR's author always counts.
+ANSWERERS = set(CFG.get("thread_answerers") or ())
+
+
+def _threads(unresolved, author):
+    """(unresolved, unanswered).  fetch_unresolved gives the last commenter of each open thread; a thread whose
+    last word is the owner's (or a session's) is answered and waits on the reviewer, not the owner."""
+    if isinstance(unresolved, dict):
+        last = unresolved.get("last_logins") or []
+        mine = ANSWERERS | ({author} if author else set())
+        return unresolved.get("unresolved", len(last)), sum(1 for l in last if l not in mine)
+    return unresolved, unresolved
+
+
+def _test_copy(pr):
+    return bool(TEST_COPY and (TEST_COPY.search(pr.get("title") or "") or TEST_COPY.search(pr.get("headRefName") or "")))
+
+
 def classify_pr(pr, unresolved):
     labels = {l["name"] for l in pr.get("labels", [])}
     reviews = pr.get("reviews", [])
+    author = (pr.get("author") or {}).get("login")
+    unresolved, unanswered = _threads(unresolved, author)
     return {
         "title": pr.get("title"),
+        "author": author,
         "head": (pr.get("headRefOid") or "")[:8] or None,
         "branch": pr.get("headRefName"),
         "url": pr.get("url"),
@@ -150,6 +191,8 @@ def classify_pr(pr, unresolved):
         "mergeable": pr.get("mergeable"),
         "checks": checks_state(pr.get("statusCheckRollup") or []),
         "unresolved_threads": unresolved,
+        "unanswered_threads": unanswered,
+        "test_copy": _test_copy(pr),
         "rounds": _rounds(reviews, GATING_BOT),
         "advisory_rounds": _rounds(reviews, ADVISORY_BOT),
         "hold": "do-not-merge/hold" in labels,
@@ -190,18 +233,23 @@ def _graphql_threads(variables):
 
 def fetch_unresolved(number, graphql=_graphql_threads):
     owner, name = REPO.split("/")
-    after, unresolved = None, 0
+    after, last = None, []
     while True:
         out = graphql({"o": owner, "r": name, "n": number, "after": after})
         threads = out["data"]["repository"]["pullRequest"]["reviewThreads"]
-        unresolved += sum(1 for t in threads["nodes"] if not t["isResolved"])
+        for t in threads["nodes"]:
+            if t["isResolved"]:
+                continue
+            nodes = (t.get("comments") or {}).get("nodes") or []
+            last.append(((nodes[-1].get("author") or {}).get("login") or "") if nodes else "")
         if not threads["pageInfo"]["hasNextPage"]:
-            return unresolved
+            return {"unresolved": len(last), "last_logins": last}
         after = threads["pageInfo"]["endCursor"]
 
 
 def _numbers(extra):
-    out = _run(["gh", "pr", "list", "-R", REPO, "--state", "open", *extra, "--json", "number", "--jq", ".[].number"])
+    # gh pr list returns 30 by default, which silently drops the oldest PRs of a busy search
+    out = _run(["gh", "pr", "list", "-R", REPO, "--state", "open", "--limit", "200", *extra, "--json", "number", "--jq", ".[].number"])
     return [int(x) for x in out.split()]
 
 

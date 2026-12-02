@@ -1,7 +1,8 @@
 """Write overseer/config.json from flags, so an installing agent never hand-edits JSON.
 
     python3 overseer/configure.py --repo owner/name [--gating-bot LOGIN] [--advisory-bot LOGIN|""]
-        [--non-human-reviewer LOGIN ...]
+        [--non-human-reviewer LOGIN ...] [--thread-answerer LOGIN ...] [--cap-hold-author LOGIN ...]
+        [--ignored-check-name NAME ...]
         [--session-pattern REGEX] [--cwd-prefix PATH ...] [--human "Name"] [--round-cap N]
         [--notify osascript|none] [--show]
 
@@ -31,6 +32,10 @@ def build(args, current):
         cfg["advisory_bot"] = args.advisory_bot
     if args.non_human_reviewer is not None:
         cfg["non_human_reviewers"] = [l for l in args.non_human_reviewer if l]
+    for flag, key in (("thread_answerer", "thread_answerers"), ("cap_hold_author", "cap_hold_authors"),
+                      ("ignored_check_name", "ignored_check_names")):
+        if getattr(args, flag) is not None:
+            cfg[key] = [v for v in getattr(args, flag) if v]
     if args.session_pattern is not None:
         re.compile(args.session_pattern)          # fail now, not on the first tick
         cfg["session_pattern"] = args.session_pattern
@@ -52,6 +57,9 @@ def main(argv=None, path=PATH):
     ap.add_argument("--gating-bot")
     ap.add_argument("--advisory-bot")
     ap.add_argument("--non-human-reviewer", action="append")
+    ap.add_argument("--thread-answerer", action="append")
+    ap.add_argument("--cap-hold-author", action="append")
+    ap.add_argument("--ignored-check-name", action="append")
     ap.add_argument("--session-pattern")
     ap.add_argument("--cwd-prefix", action="append")
     ap.add_argument("--human")

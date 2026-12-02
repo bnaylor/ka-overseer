@@ -20,6 +20,17 @@ DEFAULTS = {
     "session_post_pattern": "",
     "round_cap": 6,
     "ignored_check_contexts": ["tide"],
+    # check-run names whose red alone is not the owner's stall (e.g. an alert scan not required on the default branch)
+    "ignored_check_names": [],
+    # commenters whose PR comments are automation, not movement; logins ending in [bot] always are
+    "automation_commenters": ["github-actions", "codecov", "k8s-ci-robot"],
+    # logins whose last reply on an open review thread means the owner side answered it (e.g. the account your
+    # sessions post as); the PR's author always counts.  An answered thread waits on the reviewer, not the owner.
+    "thread_answerers": [],
+    # PR authors (e.g. a review bot that opens its own PRs) whose PRs the Overseer holds once they reach the round cap
+    "cap_hold_authors": [],
+    # regex over a PR's title or branch marking a test copy that is never meant to merge (no pings); empty = none
+    "test_copy_pattern": "do[- _]?not[- _]?merge",
     "scope_queries": {
         "mine": ["--author", "@me"],
         "review_requested": ["--search", "review-requested:@me"],

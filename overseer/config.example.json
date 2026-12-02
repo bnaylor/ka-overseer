@@ -11,6 +11,15 @@
   "ignored_check_contexts": [
     "tide"
   ],
+  "ignored_check_names": [],
+  "automation_commenters": [
+    "github-actions",
+    "codecov",
+    "k8s-ci-robot"
+  ],
+  "thread_answerers": [],
+  "cap_hold_authors": [],
+  "test_copy_pattern": "do[- _]?not[- _]?merge",
   "scope_queries": {
     "mine": [
       "--author",

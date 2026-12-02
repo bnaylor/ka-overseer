@@ -108,7 +108,7 @@ def test_fetch_unresolved_paginates_past_100_threads():
     def graphql(variables):
         seen.append(variables.get("after"))
         return pages.pop(0)
-    assert G.fetch_unresolved(2056, graphql=graphql) == 3
+    assert G.fetch_unresolved(2056, graphql=graphql)["unresolved"] == 3
     assert seen == [None, "c1"]
 
 
@@ -263,3 +263,88 @@ def test_merged_and_closed_rows_are_not_refetched_unless_a_search_found_them():
         raise RuntimeError("boom")
     G.snapshot(s, {1, 2, 3, 4}, fetch_pr=fetch_pr, fetch_unresolved=lambda n: 0, sleep=lambda _: None)
     assert sorted(seen) == [3, 4]
+
+
+def test_fetch_unresolved_keeps_each_open_threads_last_commenter():
+    page = {"data": {"repository": {"pullRequest": {"reviewThreads": {"nodes": [
+        {"isResolved": True, "comments": {"nodes": [{"author": {"login": G.GATING_BOT}}]}},
+        {"isResolved": False, "comments": {"nodes": [{"author": {"login": "operator-account"}}]}},
+        {"isResolved": False, "comments": {"nodes": [{"author": {"login": "alice"}}]}}],
+        "pageInfo": {"hasNextPage": False, "endCursor": None}}}}}}
+    assert G.fetch_unresolved(1, graphql=lambda v: page) == {"unresolved": 2, "last_logins": ["operator-account", "alice"]}
+
+
+def test_answered_threads_are_not_waiting_on_the_owner(monkeypatch):
+    pr = {"author": {"login": "bob"}, "labels": [], "reviews": [], "title": "x"}
+    threads = {"unresolved": 3, "last_logins": ["operator-account", "bob", "alice"]}
+    row = G.classify_pr(pr, threads)
+    assert row["author"] == "bob"
+    assert row["unresolved_threads"] == 3 and row["unanswered_threads"] == 2   # the author's own reply answers a thread
+    monkeypatch.setattr(G, "ANSWERERS", {"operator-account"})                  # config thread_answerers
+    assert G.classify_pr(pr, threads)["unanswered_threads"] == 1
+    assert G.classify_pr(pr, 2)["unanswered_threads"] == 2     # an older fetcher's plain count: all treated as waiting
+
+
+def test_test_copy_is_flagged_from_title_or_branch():
+    pr = {"author": {"login": "alice"}, "labels": [], "reviews": [], "title": "DO-NOT-MERGE: smoke twin of #87"}
+    assert G.classify_pr(pr, 0)["test_copy"] is True
+    pr.update(title="feat: real change", headRefName="do-not-merge/87-twin")
+    assert G.classify_pr(pr, 0)["test_copy"] is True
+    pr.update(headRefName="feat/87")
+    assert G.classify_pr(pr, 0)["test_copy"] is False
+
+
+def test_test_copy_pattern_can_be_turned_off(monkeypatch):
+    monkeypatch.setattr(G, "TEST_COPY", None)                  # config test_copy_pattern ""
+    pr = {"labels": [], "reviews": [], "title": "DO-NOT-MERGE: smoke twin"}
+    assert G.classify_pr(pr, 0)["test_copy"] is False
+
+
+def test_a_configured_check_name_red_alone_is_not_red(monkeypatch):
+    rollup = [{"__typename": "CheckRun", "name": "Alert scan", "status": "COMPLETED", "conclusion": "FAILURE"},
+              {"__typename": "CheckRun", "name": "Unit Tests", "status": "COMPLETED", "conclusion": "SUCCESS"}]
+    assert G.checks_state(rollup) == "red"                     # nothing ignored by default
+    monkeypatch.setattr(G, "IGNORED_CHECK_NAMES", {"Alert scan"})   # config ignored_check_names
+    assert G.checks_state(rollup) == "green"
+    rollup[1]["conclusion"] = "FAILURE"
+    assert G.checks_state(rollup) == "red"
+
+
+def test_automation_comments_are_not_movement(monkeypatch):
+    pr = {"commits": [{"committedDate": "2026-10-22T10:00:00Z"}],
+          "comments": [{"createdAt": "2026-10-23T05:00:00Z", "author": {"login": "ci-robot"}},
+                       {"createdAt": "2026-10-23T05:01:00Z", "author": {"login": "github-actions[bot]"}}],
+          "reviews": []}
+    assert G.last_activity(pr) == "2026-10-23T05:00:00Z"       # ci-robot is not configured as automation
+    monkeypatch.setattr(G, "AUTOMATION_COMMENTERS", G.AUTOMATION_COMMENTERS | {"ci-robot"})   # config automation_commenters
+    assert G.last_activity(pr) == "2026-10-22T10:00:00Z"
+    pr["comments"].append({"createdAt": "2026-10-23T06:00:00Z", "author": {"login": "alice"}})
+    assert G.last_activity(pr) == "2026-10-23T06:00:00Z"
+
+
+def test_a_review_ending_in_lgtm_is_not_a_blocker():
+    pr = {"commits": [{"committedDate": "2026-10-20T10:00:00Z"}],
+          "reviews": [{"author": {"login": "alice"}, "authorAssociation": "MEMBER", "state": "COMMENTED",
+                       "submittedAt": "2026-10-21T00:00:00Z", "body": "One nit you must fix later, not blocking.\n\n/lgtm"}],
+          "comments": [{"author": {"login": "carol"}, "authorAssociation": "MEMBER", "createdAt": "2026-10-21T01:00:00Z",
+                        "body": "This blocks nothing now.\n/approve"}]}
+    assert G.human_blocker(pr) is None
+    pr["reviews"][0]["body"] = "This must change before merge."
+    assert G.human_blocker(pr) is not None
+
+
+def test_a_pending_review_never_blocks_or_counts_as_movement():
+    # A review left PENDING is visible only to its author until submitted: no submittedAt, so it is neither.
+    pr = {"url": "u", "commits": [{"committedDate": "2026-10-28T10:00:00Z"}], "comments": [],
+          "reviews": [{"author": {"login": "alice"}, "authorAssociation": "OWNER", "state": "PENDING",
+                       "submittedAt": None, "body": "must fix before merge"}]}
+    assert G.human_blocker(pr) is None
+    assert G.last_activity(pr) == "2026-10-28T10:00:00Z"
+
+
+def test_scope_searches_ask_for_more_than_the_default_30(monkeypatch):
+    seen = []
+    monkeypatch.setattr(G, "_run", lambda cmd: seen.append(cmd) or "1\n2\n")
+    assert G._numbers(["--author", "@me"]) == [1, 2]
+    cmd = seen[0]
+    assert cmd[cmd.index("--limit") + 1] == "200"
