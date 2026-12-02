@@ -1,0 +1,30 @@
+# Inbox: manual browser checklist
+
+Run once on the VM before relying on the inbox. The page was built and tested in a sandbox with no
+browser and no TCP bind, so these steps have never been run.
+
+Setup, in a scratch dir:
+```
+D=$(mktemp -d); cp overseer/config.example.json "$D"/ 2>/dev/null || true
+python3 overseer/server.py --dir "$D" set-password
+echo '{"type":"decision","summary":"Keep the feature switch?","session":"worker-1","pr":12,"body":"## Background\nIt is on. <img src=x onerror=alert(1)>","options":[{"label":"A","text":"Keep it"},{"label":"B","text":"Drop it"}],"recommended":"A","recommended_why":"less churn"}' | python3 overseer/ovsr.py --dir "$D" ask
+echo '{"type":"veto","summary":"Merging the relay change at 5pm","session":"worker-2","body":"## Background\nGoes ahead unless vetoed.","expires":"2026-12-31T17:00:00Z"}' | python3 overseer/ovsr.py --dir "$D" ask
+echo '{"type":"command","summary":"Say hello","body":"## Background\nA test command.","commands":[{"cmd":"echo hello","expect":"hello","why_human":"test"}]}' | python3 overseer/ovsr.py --dir "$D" ask
+echo '{"updated":"'$(date -u +%FT%TZ)'","overseer":{"session":"overseer","tick":1,"next_wake":null},"attention":[{"id":"rm:lgtm-wanted:<real PR>","kind":"lgtm-wanted","session":"rm","pr":<real PR>,"what":"lgtm wanted","since":"'$(date -u +%FT%TZ)'"}]}' > "$D/state.json"
+python3 overseer/server.py --dir "$D" serve
+```
+
+Open http://localhost:8787 through the tunnel (`gcloud compute ssh <vm> -- -L 8787:localhost:8787`), then check:
+
+1. `/` redirects to the login page. A wrong password shows "Wrong password." The right one lands on the inbox.
+2. Four items show in "Waiting on you" with red bands, newest first. The lgtm one is marked "auto". The status line shows the last tick (or "has not ticked yet") and "not woken by this server yet".
+3. Expand two items at once. Both stay open.
+4. Type in the decision's textarea, then from a terminal run `ovsr.py ask` for a fifth item. It appears with a yellow outline for about 10 s. The typed text and both expanded items are untouched.
+5. The decision body shows `<img src=x onerror=alert(1)>` as literal text, with no alert.
+6. Select option B. It shows as selected and nothing is sent. Click Send choice, with or without a note. The toast says sent, and the item mutes in place, then moves to Answered when collapsed. `python3 overseer/ovsr.py --dir "$D" replies` lists it under verified, with the text "Drop it".
+7. Expand the command and click Run. "hello" streams into the output panel, the status shows "✓ exit 0, sent to the Overseer", and `ovsr.py replies` shows the run record.
+8. Veto item: Ack and Veto each need two clicks, and the expiry counts down. Close an item with typed text (`ovsr.py close I-n done`): it stays, marked "closed by the Overseer", with the text intact and the buttons disabled; Dismiss removes it. Close one without text: it disappears.
+9. lgtm item: the facts load, then the summary appears after a spinner. With warnings, Approve asks twice (only try this on a PR you really mean to approve). Refresh facts works.
+10. Kill and restart the server with the page open. The page shows the logged-out banner, and typed text survives. After logging in again in a new tab, the first page recovers by itself within about 5 s.
+11. Switch the OS between light and dark mode: both are readable, and the red band still reads as "waiting on you".
+12. DevTools console: no CSP violations and no errors.
