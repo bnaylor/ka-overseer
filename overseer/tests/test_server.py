@@ -66,10 +66,11 @@ class Srv:
             conn.close()
 
 
-@pytest.fixture
-def srv(tmp_path):
+@contextlib.contextmanager
+def serving(tmp_path, **cfg_overrides):
+    """An App behind a unix-socket server in a thread; stops and cleans up on exit."""
     auth.write_auth(tmp_path / "inbox-auth.json", auth.hash_password("pw"))
-    cfg = dict(config.CFG, inbox_port=PORT)
+    cfg = dict(config.CFG, inbox_port=PORT, **cfg_overrides)
     app = server.App(tmp_path, cfg)
     app.log_requests = False
     sockdir = tempfile.mkdtemp(prefix="ib")  # short: macOS caps unix socket paths at 104 bytes
@@ -86,6 +87,12 @@ def srv(tmp_path):
         t.join(5)
         shutil.rmtree(sockdir, ignore_errors=True)
         assert not t.is_alive()
+
+
+@pytest.fixture
+def srv(tmp_path):
+    with serving(tmp_path) as s:
+        yield s
 
 
 def _decision(conn, **kw):

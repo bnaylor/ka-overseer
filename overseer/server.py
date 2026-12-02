@@ -7,27 +7,41 @@ check (DNS rebinding), the per-session CSRF token, the in-memory snapshot of com
 signed with a key that exists only in this process.
 
 Layout: App holds the state and logic; Handler maps routes to App calls and enforces Host, session and
-CSRF before any route runs; make_server binds it (TCP 127.0.0.1 for serving, a unix socket for tests).
+CSRF before any route runs; make_server binds it (TCP 127.0.0.1 for serving, a unix socket for tests);
+main is the serve / set-password CLI.
+
+Actions: command steps run the snapshot text through runner.Runner and stream over SSE; lgtm items get
+facts, a cached summary and an approve that acts only on the PR of a live lgtm item as shown; wake_tick
+carries out the Waker's decisions (inject, then tmux), from the events loop and a background thread.
 """
+import argparse
 import copy
+import getpass
 import hmac
 import json
+import os
 import re
 import secrets
 import socket
 import socketserver
 import sqlite3
+import subprocess
 import sys
 import threading
 import time
+import traceback
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import auth
+import config
 import inbox
+import lgtm
 import md
-from state import empty_state, iso_from_ts, load_state
+import runner
+import wake
+from state import empty_state, iso_from_ts, load_state, parse_iso
 from wake import Waker
 
 STATIC_DIR = Path(__file__).with_name("static")
@@ -37,6 +51,9 @@ HUMAN_REPLY_KINDS = ("option", "text", "ack", "veto")  # approve and run replies
 MAX_BODY = 64 * 1024
 EVENTS_POLL_S = 2
 EVENTS_PING_S = 20
+WAKE_TICK_S = 2          # the background wake loop, so replies wake the Overseer with no page open
+RUN_TAIL_CHARS = 4000    # output sent to the Overseer with a run record
+CLAUDE_FAILED = "(claude failed:"  # lgtm.summarize's failure text; never cached
 SECURITY_HEADERS = {
     "X-Frame-Options": "DENY",
     "Content-Security-Policy": "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
@@ -56,6 +73,18 @@ class BadRequest(ValueError):
 
 class Changed(Exception):
     """The item in the db no longer matches what the human was shown."""
+
+
+class Conflict(Exception):
+    """409 with this body (a dict, or a message that becomes {"error": ...})."""
+
+    def __init__(self, body):
+        super().__init__(body)
+        self.body = body if isinstance(body, dict) else {"error": body}
+
+
+class Upstream(Exception):
+    """GitHub (gh) failed: 502."""
 
 
 CONTEXT_FIELDS = ("type", "session", "pr", "summary", "attention_id")
@@ -94,13 +123,43 @@ class App:
         # logins so concurrent guesses can't slip past the rate limit, without stalling the API on scrypt.
         self._lock = threading.RLock()
         self._login_lock = threading.Lock()
+        self._approve_lock = threading.Lock()  # one approve at a time; held across the gh calls, not _lock
         self._conn = inbox.connect(self.db_path)
+        self.runner = runner.Runner(cfg["inbox_command_timeout_s"])
+        # run_id -> {"run": runner.Run, "item", "step", "cmd", "sent", "settled": Event} for runs this process
+        # started. Run records are sent from here, never from the runs table, which anyone can edit.
+        self._runs = {}
+        self._wake_thread = None
 
     def close(self):
-        """Ends the event streams and closes the database; call after the server stops taking requests."""
+        """Ends the event streams and the wake loop and closes the database; call after the server stops
+        taking requests."""
         self.closing.set()
+        if self._wake_thread is not None:
+            self._wake_thread.join(10)
         with self._lock:
             self._conn.close()
+
+    def start_waker(self):
+        """The background wake loop: replies wake the Overseer even with no page open."""
+        def loop():
+            while not self.closing.wait(WAKE_TICK_S):
+                try:
+                    self.wake_tick()
+                except Exception:
+                    if self.closing.is_set():
+                        return
+                    traceback.print_exc(file=sys.stderr)
+        self._wake_thread = threading.Thread(target=loop, name="inbox-wake", daemon=True)
+        self._wake_thread.start()
+
+    def settle_runs(self, timeout):
+        """Wait until every run this process started has finished and been recorded (tests, shutdown)."""
+        with self._lock:
+            pending = [r["settled"] for r in self._runs.values()]
+        deadline = time.monotonic() + timeout
+        for ev in pending:
+            ev.wait(max(0, deadline - time.monotonic()))
 
     def _iso(self):
         return iso_from_ts(self.now())
@@ -208,6 +267,8 @@ class App:
                    "body": "", "attention_id": aid}
             n = inbox.create_item(self._conn, rec, self._iso(), validate=False, source="attention")
             self._made.add(n)
+            # the new item is what the human saw, not whatever the row says by the time it's read back
+            self.snapshots[n] = {**copy.deepcopy(snap), "attention_id": aid}
             return n
         n = inbox.parse_id(ref)
         if n is None:
@@ -276,6 +337,188 @@ class App:
         except (TypeError, ValueError):
             return False
 
+    # -- command runs
+
+    def start_run(self, item_ref, step):
+        """Run step `step` (1-based) of a command item: the command text as shown, never the db's."""
+        if not isinstance(step, int) or isinstance(step, bool):
+            raise BadRequest("step must be an integer")
+        with self._lock:
+            n = self._resolve(item_ref)
+            item = inbox.get_item(self._conn, n)
+            if item is None:
+                raise KeyError(item_ref)
+            if item["status"] == "closed":
+                raise inbox.ClosedItem(inbox.display_id(n))
+            if item["type"] != "command":
+                raise BadRequest("not a command item")
+            if self.tampered(item):
+                raise Changed("command changed since shown")
+            cmds = self.snapshot(item)
+            if not 1 <= step <= len(cmds):
+                raise BadRequest(f"step must be between 1 and {len(cmds)}")
+            if step > 1:
+                prev = item["runs"].get(step - 1)
+                if prev is None or prev["exit_code"] != 0:
+                    raise Conflict("previous step has not succeeded")
+            key = (n, step)
+            if self.runner.running(key):  # starts happen under _lock, so this check can't go stale
+                raise Conflict("step is already running")
+            cmd = cmds[step - 1]["cmd"]
+            run_id = inbox.record_run(self._conn, n, step, cmd, self._iso())
+            entry = {"item": n, "step": step, "cmd": cmd, "sent": False, "settled": threading.Event()}
+            try:
+                entry["run"] = self.runner.start(key, run_id, cmd, self._run_done)
+            except runner.AlreadyRunning:
+                inbox.finish_run(self._conn, run_id, -1, "", self._iso())
+                raise Conflict("step is already running")
+            except OSError as e:
+                inbox.finish_run(self._conn, run_id, -1, f"could not start: {e}", self._iso())
+                raise Conflict(f"could not start: {e}")
+            self._runs[run_id] = entry
+        return run_id
+
+    def _run_done(self, run):
+        """runner's on_done: record the result; a success goes to the Overseer at once. runner swallows
+        anything raised here, so failures are reported on stderr instead."""
+        try:
+            with self._lock:  # also waits out start_run, so the run is registered before it's recorded
+                if self.closing.is_set():
+                    sys.stderr.write(f"run {run.run_id} finished after shutdown (exit {run.exit_code}); not recorded\n")
+                    return
+                inbox.finish_run(self._conn, run.run_id, run.exit_code, run.tail(), self._iso())
+            if run.exit_code == 0 and not run.timed_out:
+                self.send_run(run.run_id, note=None)
+        except Exception:
+            sys.stderr.write(f"run {run.run_id}: recording the result failed\n")
+            traceback.print_exc(file=sys.stderr)
+        finally:
+            entry = self._runs.get(run.run_id)
+            if entry is not None:
+                entry["settled"].set()
+
+    def run_for(self, run_id):
+        """(live runner.Run or None, runs-table row or None) for streaming."""
+        with self._lock:
+            entry = self._runs.get(run_id)
+            row = self._conn.execute("SELECT * FROM runs WHERE id = ?", (run_id,)).fetchone()
+        if entry is None and row is None:
+            raise KeyError(run_id)
+        return (entry["run"] if entry else None), (dict(row) if row else None)
+
+    def send_run(self, run_id, note=None):
+        """Send a finished run to the Overseer as a signed reply of kind "run", and wake it."""
+        with self._lock:
+            entry = self._runs.get(run_id)
+            if entry is None:
+                # the runs table is editable by anyone; only results this process saw are signed and sent
+                row = self._conn.execute("SELECT id FROM runs WHERE id = ?", (run_id,)).fetchone()
+                if row is None:
+                    raise KeyError(run_id)
+                raise Conflict("this run is from an earlier server; run it again to send it")
+            run = entry["run"]
+            if not run.done.is_set():
+                raise Conflict("run has not finished")
+            if entry["sent"]:
+                raise Conflict("already sent")
+            item = inbox.get_item(self._conn, entry["item"])
+            if item is None:
+                raise KeyError(run_id)
+            shown = self.shown(item)
+            record = {"step": entry["step"], "cmd": entry["cmd"], "exit_code": run.exit_code,
+                      "timed_out": run.timed_out, "tail": run.tail()[-RUN_TAIL_CHARS:], "note": note}
+            context = {k: shown[k] for k in CONTEXT_FIELDS}
+            rec = inbox.add_reply(self._conn, entry["item"], "run", self._iso(), run=record, key=self.key,
+                                  context=context)
+            entry["sent"] = True
+            inbox.mark_run_sent(self._conn, run_id)
+            self.waker.request(self.now())
+        return rec
+
+    # -- lgtm items
+
+    def _lgtm_pr(self, item_ref):
+        """The PR of a live lgtm item, as the human was shown it. Bare A: refs are allowed."""
+        with self._lock:
+            try:
+                n = self._resolve(item_ref)
+            except KeyError:
+                if not item_ref.startswith("A:"):
+                    raise
+                n = None
+            if n is not None:
+                item = inbox.get_item(self._conn, n)
+                if item is None:
+                    raise KeyError(item_ref)
+                if item["status"] == "closed":
+                    raise inbox.ClosedItem(inbox.display_id(n))
+            else:
+                a = self._attention(item_ref[2:])
+                if a is None:  # swept from state.json: no longer live
+                    raise KeyError(item_ref)
+                item = inbox.merge_attention([], [a])[0]
+            shown = self.shown(item)
+            if shown["type"] != "lgtm":
+                raise BadRequest("not an lgtm item")
+            if self.tampered(item):
+                raise Changed("item changed since shown")
+        pr = shown["pr"]
+        if isinstance(pr, str) and pr.isdigit():
+            pr = int(pr)
+        if not isinstance(pr, int) or isinstance(pr, bool):
+            raise BadRequest("item has no PR")
+        return pr
+
+    def _lgtm_facts(self, pr):
+        """Fresh facts from GitHub: (raw, facts, since, warnings, blockers). Upstream on any gh failure."""
+        repo = self.cfg["repo"]
+        try:
+            raw = lgtm.fetch(pr, repo)
+            f = lgtm.facts(raw)
+            since = lgtm.since_pending(raw, f, repo)
+            pending_comments = 0
+            if f["pending"]:
+                pending_comments = len(lgtm.gh(f"repos/{repo}/pulls/{pr}/reviews/{f['pending']['id']}/comments",
+                                               paginate=True) or [])
+        except (RuntimeError, OSError, ValueError, KeyError, TypeError, subprocess.CalledProcessError) as e:
+            raise Upstream(f"fetching #{pr} failed: {e}")
+        return raw, f, since, lgtm.warnings(raw, f, since, pending_comments), lgtm.blockers(raw)
+
+    def lgtm_view(self, item_ref):
+        raw, f, since, warns, blocks = self._lgtm_facts(self._lgtm_pr(item_ref))
+        return {"view": lgtm.view(raw, f, since), "warnings": warns, "blockers": blocks}
+
+    def lgtm_summary(self, item_ref):
+        pr = self._lgtm_pr(item_ref)
+        raw, f, since, _, _ = self._lgtm_facts(pr)
+        with self._lock:
+            got = inbox.cache_get(self._conn, pr, f["head"])
+        if got is not None:
+            return got
+        summary = lgtm.summarize(raw, since, self.cfg["lgtm_model"])
+        if not summary.startswith(CLAUDE_FAILED):  # a failure is retried next time, never cached
+            with self._lock:
+                inbox.cache_put(self._conn, pr, f["head"], summary, self._iso())
+        return summary
+
+    def approve(self, item_ref, confirm):
+        """Approve the PR of a live lgtm item as the human: refuse on blockers, ask again on warnings."""
+        with self._approve_lock:
+            pr = self._lgtm_pr(item_ref)
+            raw, f, since, warns, blocks = self._lgtm_facts(pr)
+            if blocks:
+                raise Conflict({"blockers": blocks})
+            if warns and not confirm:
+                raise Conflict({"needs_confirm": True, "warnings": warns})
+            try:
+                res = lgtm.approve(pr, self.cfg["repo"], raw["me"], f, self.cfg["lgtm_body"])
+            except RuntimeError as e:
+                raise Upstream(str(e))
+            text = f"approved #{pr} at {res['commit'][:8]}"
+            if res["commit"] != res["head"]:
+                text += f" (head {res['head'][:8]})"
+            return self.reply(item_ref, "approve", text=text)
+
     # -- live events
 
     def events_key(self):
@@ -297,7 +540,32 @@ class App:
         self.wake_tick()
 
     def wake_tick(self):
-        pass  # Task 8: decide and deliver the wake note
+        """Carry out the Waker's decision. Runs once per open event stream per tick and from the background
+        loop, so it is idempotent (the Waker rate-limits) and holds _lock throughout: a reply's request()
+        can't land between decide() and sent() and be cleared unsent."""
+        with self._lock:
+            if self.closing.is_set():
+                return
+            rows = inbox.unconsumed(self._conn)
+            oldest = None
+            for r in rows:
+                try:
+                    ts = parse_iso(r["ts"]).timestamp()
+                except (TypeError, ValueError, AttributeError):
+                    continue
+                oldest = ts if oldest is None else min(oldest, ts)
+            now = self.now()
+            path = self.waker.decide(now, oldest, len(rows))
+            if path is None:
+                return
+            body = wake.note(len(rows))
+            if path == "inject":
+                ok, err = wake.inject(os.path.expanduser(self.cfg["claude_sessions_dir"]),
+                                      wake.overseer_name(self.dir), body)
+            else:
+                ok, err = wake.tmux_send(self.cfg["inbox_tmux_target"], body)
+            self.waker.sent(path, ok, now, err)
+        sys.stderr.write(f"wake: {path} {'ok' if ok else 'failed: ' + err} ({body})\n")
 
 
 # ---------------------------------------------------------------- Handler: routes and enforcement
@@ -405,6 +673,10 @@ class _Handler(BaseHTTPRequestHandler):
                     return self._json(409, {"error": "item closed"})
                 except Changed as e:
                     return self._json(409, {"error": str(e)})
+                except Conflict as e:
+                    return self._json(409, e.body)
+                except Upstream as e:
+                    return self._json(502, {"error": str(e)})
         return self._json(404, {"error": "not found"})
 
     # -- pages (no session needed except for the inbox itself)
@@ -468,16 +740,66 @@ class _Handler(BaseHTTPRequestHandler):
         rec = self.app.reply(ref, kind, option=option if kind == "option" else None, text=text)
         self._json(200, {"reply_id": rec["id"]})
 
-    @route("GET", "/api/events")
-    def api_events(self):
-        app = self.app
-        last = app.events_key()  # baseline before the headers go out, so nothing after them is missed
+    @route("POST", "/api/items/([^/]+)/run")
+    def api_run(self, ref):
+        self._json(200, {"run_id": self.app.start_run(ref, self._body().get("step"))})
+
+    @route("POST", r"/api/runs/(\d+)/send")
+    def api_run_send(self, run_id):
+        note = self._body().get("note")
+        if note is not None and not isinstance(note, str):
+            raise BadRequest("note must be a string")
+        rec = self.app.send_run(int(run_id), note=(note or "").strip() or None)
+        self._json(200, {"reply_id": rec["id"]})
+
+    def _sse_start(self):
         self.close_connection = True
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.end_headers()
+
+    @route("GET", r"/api/runs/(\d+)/stream")
+    def api_run_stream(self, run_id):
+        run, row = self.app.run_for(int(run_id))  # KeyError (404) before any headers go out
+        self._sse_start()
+        try:
+            if run is not None:  # started by this process: live, or finished with its output in memory
+                for _, chunk in run.follow():
+                    self.wfile.write(f"event: out\ndata: {json.dumps(chunk)}\n\n".encode())
+                    self.wfile.flush()
+                done = {"exit_code": run.exit_code, "timed_out": run.timed_out}
+            else:  # from an earlier server: what the runs table kept
+                if row["output_tail"]:
+                    self.wfile.write(f"event: out\ndata: {json.dumps(row['output_tail'])}\n\n".encode())
+                done = {"exit_code": row["exit_code"], "timed_out": False}
+            self.wfile.write(f"event: done\ndata: {json.dumps(done)}\n\n".encode())
+            self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError, socket.timeout):
+            pass  # the page went away
+
+    @route("GET", "/api/items/([^/]+)/lgtm")
+    def api_lgtm(self, ref):
+        self._json(200, self.app.lgtm_view(ref))
+
+    @route("GET", "/api/items/([^/]+)/lgtm/summary")
+    def api_lgtm_summary(self, ref):
+        self._json(200, {"summary": self.app.lgtm_summary(ref)})
+
+    @route("POST", "/api/items/([^/]+)/approve")
+    def api_approve(self, ref):
+        confirm = self._body().get("confirm", False)
+        if not isinstance(confirm, bool):
+            raise BadRequest("confirm must be true or false")
+        rec = self.app.approve(ref, confirm)
+        self._json(200, {"reply_id": rec["id"], "text": rec["text"]})
+
+    @route("GET", "/api/events")
+    def api_events(self):
+        app = self.app
+        last = app.events_key()  # baseline before the headers go out, so nothing after them is missed
+        self._sse_start()
         last_ping = time.monotonic()
         try:
             while not app.closing.wait(EVENTS_POLL_S):
@@ -523,3 +845,66 @@ def make_server(app, address, family=socket.AF_INET):
     srv.daemon_threads = True
     app.port = srv.server_address[1]
     return srv
+
+
+# ---------------------------------------------------------------- CLI
+
+def cmd_set_password(dir):
+    """Prompts on the TTY (never an argument), twice; writes the scrypt hash, mode 0600."""
+    pw = getpass.getpass("New inbox password: ")
+    if not pw:
+        sys.stderr.write("empty password; nothing written\n")
+        return 1
+    if getpass.getpass("Again: ") != pw:
+        sys.stderr.write("passwords do not match; nothing written\n")
+        return 1
+    auth.write_auth(Path(dir) / "inbox-auth.json", auth.hash_password(pw))
+    print(f"wrote {Path(dir) / 'inbox-auth.json'}; restart the server for it to take effect")
+    return 0
+
+
+def cmd_serve(dir, host, port):
+    if host != "127.0.0.1":
+        sys.stderr.write("refusing to listen beyond localhost without TLS\n")
+        return 2
+    cfg = dict(config.CFG)
+    if port is not None:
+        cfg["inbox_port"] = port
+    try:
+        app = App(dir, cfg)
+    except NoPassword:
+        sys.stderr.write("run set-password first\n")
+        return 2
+    try:
+        httpd = make_server(app, (host, cfg["inbox_port"]))
+    except BaseException:
+        app.close()
+        raise
+    app.start_waker()
+    print(f"inbox on http://{host}:{app.port}/", flush=True)
+    try:
+        httpd.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        httpd.server_close()
+        app.close()
+    return 0
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(prog="server.py", description="The Overseer's inbox web server.")
+    ap.add_argument("--dir", default=str(Path(__file__).parent), help="where inbox.db, state.json and the auth file live")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("set-password", help="set the login password (prompts twice)")
+    s = sub.add_parser("serve", help="serve the inbox on 127.0.0.1")
+    s.add_argument("--port", type=int, default=None, help="default: inbox_port from config")
+    s.add_argument("--host", default="127.0.0.1", help="only 127.0.0.1 is accepted")
+    a = ap.parse_args(argv)
+    if a.cmd == "set-password":
+        return cmd_set_password(a.dir)
+    return cmd_serve(a.dir, a.host, a.port)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
