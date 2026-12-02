@@ -266,6 +266,13 @@ class App:
     def _seen_bare(self, ref):
         return any(k.startswith(ref + "@") for k in self.snapshots)
 
+    def _check_bare_version(self, ref, a, since):
+        """Changed unless `a` (the live attention entry for bare `ref`) is the version the human was shown:
+        same `since`, a snapshot the server took when it served that version, and no edit since."""
+        if (a is None or a.get("since") != since or _bare_key(ref, since) not in self.snapshots
+                or self.tampered(inbox.merge_attention([], [a])[0])):
+            raise Changed("item changed since shown")
+
     def _resolve(self, ref, materialize=False, since=None):
         """Item number for a ref ("I-3", "3", or "A:<attention id>"); KeyError if there is none. Materializing
         a bare ref needs the `since` of the version the human was shown."""
@@ -278,9 +285,8 @@ class App:
             if not materialize or (a is None and not self._seen_bare(ref)):
                 raise KeyError(ref)
             # made from the version the human was shown; if state.json's entry has moved on (a new question,
-            # a rewrite) or gone, or was edited without moving on, refuse
-            if a is None or a.get("since") != since or self.tampered(inbox.merge_attention([], [a])[0]):
-                raise Changed("item changed since shown")
+            # a rewrite) or gone, was edited without moving on, or this version was never served, refuse
+            self._check_bare_version(ref, a, since)
             snap = self.snapshots[_bare_key(ref, since)]
             rec = {"type": snap["type"], "summary": snap["summary"], "session": snap["session"], "pr": snap["pr"],
                    "body": "", "attention_id": aid}
@@ -522,14 +528,16 @@ class App:
                 inbox.cache_put(self._conn, pr, f["head"], summary, self._iso())
         return summary
 
-    def approve(self, item_ref, confirm, head):
+    def approve(self, item_ref, confirm, head, shown_since=None):
         """Approve the PR of a live lgtm item as the human, at the head the page showed (`head`, full SHA):
-        refuse if the PR has moved since, refuse on blockers, ask again on warnings."""
+        refuse if the PR has moved since, refuse on blockers, ask again on warnings. For a bare "A:" ref,
+        `shown_since` is the version the page showed; refuse before GitHub if the entry has moved on."""
         with self._approve_lock:
             pr = self._lgtm_pr(item_ref)
-            # a bare item's version as checked here; the recorded reply is bound to it, not to a later rewrite
-            a = self._attention(item_ref[2:]) if item_ref.startswith("A:") else None
-            shown_since = a.get("since") if a else None
+            if item_ref.startswith("A:"):
+                with self._lock:
+                    if self._linked(item_ref[2:]) is None:
+                        self._check_bare_version(item_ref, self._attention(item_ref[2:]), shown_since)
             raw, f, since, warns, blocks = self._lgtm_facts(pr)
             if f["head"] != head:
                 raise Conflict({"error": "PR changed since shown", "head": f["head"]})
@@ -846,12 +854,14 @@ class _Handler(BaseHTTPRequestHandler):
     @route("POST", "/api/items/([^/]+)/approve")
     def api_approve(self, ref):
         b = self._body()
-        confirm, head = b.get("confirm", False), b.get("head")
+        confirm, head, since = b.get("confirm", False), b.get("head"), b.get("since")
         if not isinstance(confirm, bool):
             raise BadRequest("confirm must be true or false")
         if not (isinstance(head, str) and head):
             raise BadRequest("head (the full head SHA shown) is required")
-        self._json(200, self.app.approve(ref, confirm, head))
+        if ref.startswith("A:") and not isinstance(since, str):
+            raise BadRequest("approving a bare item needs the since it was shown")
+        self._json(200, self.app.approve(ref, confirm, head, shown_since=since))
 
     @route("GET", "/api/events")
     def api_events(self):

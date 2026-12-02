@@ -271,6 +271,28 @@ const findText = (root, sel, text) => root.querySelectorAll(sel).find((n) => n.t
   const bareReply = srv.posts.pop();
   assert.strictEqual(bareReply.path, "/api/items/A%3Ax/reply");
   assert.deepStrictEqual(bareReply.body, {kind: "text", text: "noted", since: "2026-12-02T09:00:00Z"});
+
+  // the session asks something new while the row is open: the page says so, a send stays bound to what was
+  // opened, and the server's refusal keeps the text and moves the row to the new version
+  const bareQ2 = {...bare, summary: "bare two", since: "2026-12-02T09:40:00Z"};
+  srv.details["A:x"] = bareQ2;
+  srv.listing = listing([i3, bareQ2]);
+  sources[0].emit("rev", "4b");
+  await flush();
+  assert.ok(liBare.textContent.includes("asked something new"));
+  srv.replyStatus = 409;
+  srv.replyBody = {error: "item changed since shown"};
+  liBare.querySelector("textarea").value = "my answer";
+  findText(liBare, "button", "Send reply").click();
+  await flush();
+  assert.strictEqual(srv.posts.pop().body.since, "2026-12-02T09:00:00Z");
+  assert.strictEqual(liBare.querySelector("textarea").value, "my answer");
+  assert.ok(liBare.textContent.includes("Read the question above, then send again"));
+  srv.replyStatus = 200;
+  srv.replyBody = {reply_id: 10};
+  findText(liBare, "button", "Send reply").click();
+  await flush();
+  assert.strictEqual(srv.posts.pop().body.since, "2026-12-02T09:40:00Z");
   liBare.querySelector("textarea").value = "half typed";
   const i4 = item("I-4", {type: "notice", status: "answered", attention_id: "x", summary: "bare one", created: "2026-12-02T11:00:00Z"});
   srv.details["I-4"] = i4;

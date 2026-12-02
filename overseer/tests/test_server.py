@@ -344,12 +344,14 @@ def test_planted_attention_item_does_not_capture_bare_reply(srv):
                                  "pr": 3348, "attention_id": LGTM_ATT["id"]},
                           "2026-12-02T10:00:00Z", validate=False, source="attention")
     h = srv.login()
+    # the planted row links the attention id, so the listing shows it instead of the bare item: the bare
+    # version was never served, and a reply to it is refused rather than routed to the planted row
+    srv.request("GET", "/api/items", headers=h)
     status, _, body = srv.request("POST", "/api/items/A:rm:lgtm-wanted:3348/reply", {"kind": "ack", "since": LGTM_ATT["since"]}, headers=h)
-    assert status == 200
+    assert status == 409 and body == {"error": "item changed since shown"}
     with srv.db() as conn:
         assert inbox.get_item(conn, 1)["replies"] == []
-        made = inbox.get_item(conn, 2)
-        assert made["session"] == "rm" and made["replies"][0]["context"]["session"] == "rm"
+        assert len(inbox.list_items(conn)) == 1
 
 
 def test_bare_reply_refused_when_attention_changed_since_shown(srv):
@@ -433,6 +435,17 @@ def test_bare_reply_needs_since_400(srv):
     assert status == 400 and "since" in body["error"]
 
 
+def test_bare_reply_to_a_version_never_served_409(srv):
+    """A reply can only be bound to a version the server actually showed."""
+    _write_state(srv.app, [WAIT_Q1])
+    h = srv.login()
+    status, _, body = srv.request("POST", WAIT_REF + "/reply",
+                                  {"kind": "text", "text": "yes", "since": WAIT_Q1["since"]}, headers=h)
+    assert status == 409 and body == {"error": "item changed since shown"}
+    with srv.db() as conn:
+        assert inbox.list_items(conn) == []
+
+
 def test_bare_item_rewritten_with_new_since_is_not_pinned(srv):
     """A hand-written entry with a broken kind, rewritten correctly: the corrected version shows as lgtm."""
     _write_state(srv.app, [{**LGTM_ATT, "kind": "lgtm-wan ted"}])
@@ -485,6 +498,7 @@ def test_reply_option_with_note(srv):
 def test_reply_to_bare_materializes(srv):
     _write_state(srv.app, [LGTM_ATT])
     h = srv.login()
+    srv.request("GET", "/api/items", headers=h)
     ref = urllib.parse.quote("A:rm:lgtm-wanted:3348", safe="")
     status, _, body = srv.request("POST", f"/api/items/{ref}/reply", {"kind": "text", "text": "not yet", "since": LGTM_ATT["since"]}, headers=h)
     assert status == 200, body
