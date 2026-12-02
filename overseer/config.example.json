@@ -37,5 +37,13 @@
   "notify": "osascript",
   "cwd_prefixes": [
     "/path/to/your/checkouts"
-  ]
+  ],
+  "inbox_port": 8787,
+  "inbox_tmux_target": "",
+  "inbox_wake_confirm_s": 180,
+  "inbox_command_timeout_s": 1800,
+  "inbox_session_idle_h": 12,
+  "claude_sessions_dir": "~/.claude/sessions",
+  "lgtm_body": "lgtm",
+  "lgtm_model": "sonnet"
 }

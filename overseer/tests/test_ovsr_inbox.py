@@ -1,0 +1,260 @@
+import io
+import json
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+import inbox
+import ovsr
+import state as S
+from test_ovsr import REPORT, setup
+
+ASK = {"type": "decision", "session": "planner", "pr": 6538, "summary": "Pick a merge order",
+       "body": "## Background\nTwo PRs touch the same file.\n",
+       "options": [{"label": "A", "text": "Land first PR first"}, {"label": "B", "text": "Land second first"}],
+       "recommended": "A", "recommended_why": "smaller diff"}
+
+
+def run(d, argv, monkeypatch, stdin=None):
+    if stdin is not None:
+        monkeypatch.setattr("sys.stdin", io.StringIO(stdin if isinstance(stdin, str) else json.dumps(stdin)))
+    return ovsr.main(["--dir", d] + argv)
+
+
+def conn_for(d):
+    return inbox.connect(Path(d) / "inbox.db")
+
+
+def test_ask_prints_id_and_stores(tmp_path, monkeypatch, capsys):
+    d = setup(tmp_path, monkeypatch)
+    assert run(d, ["ask"], monkeypatch, ASK) == 0
+    assert capsys.readouterr().out == "I-1\n"
+    assert inbox.get_item(conn_for(d), 1)["summary"] == "Pick a merge order"
+
+
+def test_ask_invalid_exit_2(tmp_path, monkeypatch, capsys):
+    d = setup(tmp_path, monkeypatch)
+    assert run(d, ["ask"], monkeypatch, dict(ASK, body="no sections")) == 2
+    assert "Background" in capsys.readouterr().err
+    assert inbox.get_item(conn_for(d), 1) is None
+
+
+def test_inbox_lists_and_shows(tmp_path, monkeypatch, capsys):
+    d = setup(tmp_path, monkeypatch)
+    run(d, ["report"], monkeypatch, REPORT)
+    run(d, ["ask"], monkeypatch, ASK)
+    capsys.readouterr()
+    assert run(d, ["inbox"], monkeypatch) == 0
+    out = capsys.readouterr().out
+    assert "I-1" in out and "which side moves" in out
+    assert run(d, ["inbox", "I-1"], monkeypatch) == 0
+    out = capsys.readouterr().out
+    assert "Two PRs touch the same file." in out
+    assert any("(recommended)" in l and l.lstrip().startswith("A") for l in out.splitlines())
+
+
+def _two_replies(d):
+    c = conn_for(d)
+    inbox.create_item(c, ASK, "2026-01-01T00:00:00Z")
+    r1 = inbox.add_reply(c, 1, "option", "2026-01-01T00:01:00Z", option="A")
+    r2 = inbox.add_reply(c, 1, "text", "2026-01-01T00:02:00Z", text="actually B")
+    inbox.set_sig(c, r1["id"], "sig1")
+    inbox.set_sig(c, r2["id"], "sig2")
+
+
+def test_replies_verified_and_unverified(tmp_path, monkeypatch, capsys):
+    d = setup(tmp_path, monkeypatch)
+    _two_replies(d)
+    monkeypatch.setattr(ovsr, "verify_remote", lambda reply, sig, port: sig == "sig1")
+    assert run(d, ["replies"], monkeypatch) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert [r["option"] for r in out["verified"]] == ["A"]
+    assert out["verified"][0]["item"] == "I-1"
+    assert [r["text"] for r in out["unverified"]] == ["actually B"]
+    assert out["unverified"][0]["why"] == "not signed by the running server (restarted or forged)"
+    assert run(d, ["replies"], monkeypatch) == 0
+    assert json.loads(capsys.readouterr().out) == {"verified": [], "unverified": []}
+
+
+def test_replies_server_down(tmp_path, monkeypatch, capsys):
+    d = setup(tmp_path, monkeypatch)
+    _two_replies(d)
+    monkeypatch.setattr(ovsr, "verify_remote", lambda reply, sig, port: None)
+    assert run(d, ["replies"], monkeypatch) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["verified"] == [] and {r["why"] for r in out["unverified"]} == {"server not running"}
+
+
+def test_replies_take_session_from_signed_context(tmp_path, monkeypatch, capsys):
+    d = setup(tmp_path, monkeypatch)
+    c = conn_for(d)
+    inbox.create_item(c, ASK, "2026-01-01T00:00:00Z")
+    ctx = {"type": "decision", "session": "planner", "pr": 6538, "summary": "Pick a merge order", "attention_id": None}
+    inbox.add_reply(c, 1, "text", "2026-01-01T00:01:00Z", text="go", key=b"k" * 32, context=ctx)
+    c.execute("UPDATE items SET session = 'worker-evil', pr = 1, summary = 'other' WHERE id = 1")
+    c.commit()
+    seen = []
+    monkeypatch.setattr(ovsr, "verify_remote", lambda reply, sig, port: seen.append(reply) or True)
+    assert run(d, ["replies"], monkeypatch) == 0
+    got = json.loads(capsys.readouterr().out)["verified"][0]
+    assert (got["session"], got["pr"], got["summary"], got["type"]) == ("planner", 6538, "Pick a merge order", "decision")
+    assert seen[0]["context"] == ctx  # the context goes to the server for verification with the rest
+
+
+def test_replies_without_context_fall_back_to_item(tmp_path, monkeypatch, capsys):
+    d = setup(tmp_path, monkeypatch)
+    _two_replies(d)
+    monkeypatch.setattr(ovsr, "verify_remote", lambda reply, sig, port: True)
+    run(d, ["replies"], monkeypatch)
+    got = json.loads(capsys.readouterr().out)["verified"][0]
+    assert (got["session"], got["pr"], got["type"]) == ("planner", 6538, "decision")
+
+
+def test_close(tmp_path, monkeypatch):
+    d = setup(tmp_path, monkeypatch)
+    run(d, ["ask"], monkeypatch, ASK)
+    assert run(d, ["close", "I-1", "done"], monkeypatch) == 0
+    assert run(d, ["close", "I-1", "done"], monkeypatch) == 1
+
+
+def test_finish_syncs_inbox(tmp_path, monkeypatch):
+    d = setup(tmp_path, monkeypatch)
+    run(d, ["report"], monkeypatch, REPORT)
+    run(d, ["ask"], monkeypatch, dict(ASK, attention_id="worker-54:waiting-human:-"))
+    assert S.load_state(Path(d) / "state.json")["attention"][0]["id"] == "worker-54:waiting-human:-"
+    run(d, ["report"], monkeypatch, REPORT.replace("waiting-human: which side moves", "working"))
+    item = inbox.get_item(conn_for(d), 1)
+    assert item["status"] == "closed" and item["closed_reason"] == "overtaken"
+
+
+# ---------------------------------------------------------------- final-review fixes
+
+def _quiet_tick(d, monkeypatch, capsys):
+    monkeypatch.setattr(ovsr, "_live_roster", lambda: [])
+    capsys.readouterr()
+    rc = run(d, ["tick", "--no-gh"], monkeypatch)
+    return rc, capsys.readouterr()
+
+
+def test_broken_inbox_db_never_breaks_a_command(tmp_path, monkeypatch, capsys):
+    d = setup(tmp_path, monkeypatch)
+    (Path(d) / "inbox.db").write_text("this is not a sqlite database, just text " * 200)
+    assert run(d, ["report"], monkeypatch, REPORT) == 0
+    assert "inbox sync failed:" in capsys.readouterr().err
+    (Path(d) / "dashboard.html").unlink()
+    rc, out = _quiet_tick(d, monkeypatch, capsys)
+    assert rc == 0 and "inbox sync failed:" in out.err
+    assert json.loads(out.out)["summary"]
+    assert (Path(d) / "dashboard.html").exists()
+
+
+def test_tick_counts_unread_replies(tmp_path, monkeypatch, capsys):
+    d = setup(tmp_path, monkeypatch)
+    rc, out = _quiet_tick(d, monkeypatch, capsys)
+    assert "unread" not in json.loads(out.out)["summary"][-1]
+    _two_replies(d)
+    rc, out = _quiet_tick(d, monkeypatch, capsys)
+    assert "2 unread inbox replies" in json.loads(out.out)["summary"][-1]
+
+
+def test_tick_records_last_tick_and_report_does_not(tmp_path, monkeypatch, capsys):
+    d = setup(tmp_path, monkeypatch)
+    run(d, ["report"], monkeypatch, REPORT)
+    assert "last_tick" not in S.load_state(Path(d) / "state.json")["overseer"]
+    _quiet_tick(d, monkeypatch, capsys)
+    assert S.load_state(Path(d) / "state.json")["overseer"]["last_tick"]
+
+
+def test_replies_uses_port_the_server_wrote(tmp_path, monkeypatch, capsys):
+    d = setup(tmp_path, monkeypatch)
+    p = ovsr.Paths(d)
+    assert ovsr._inbox_port(p) == ovsr.CFG["inbox_port"]
+    (Path(d) / "inbox.port").write_text("garbage\n")
+    assert ovsr._inbox_port(p) == ovsr.CFG["inbox_port"]
+    (Path(d) / "inbox.port").write_text("9123\n")
+    assert ovsr._inbox_port(p) == 9123
+    _two_replies(d)
+    ports = []
+    monkeypatch.setattr(ovsr, "verify_remote", lambda reply, sig, port: ports.append(port) or True)
+    assert run(d, ["replies"], monkeypatch) == 0
+    assert ports == [9123, 9123]
+
+
+class _Resp:
+    def __init__(self, raw):
+        self.raw = raw
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+    def read(self):
+        return self.raw
+
+
+def test_verify_remote_wants_a_dict_saying_valid_true(monkeypatch):
+    for raw, want in ((b'{"valid": true}', True), (b'{"valid": "yes"}', False), (b'[1]', False),
+                      (b'"valid"', False), (b"<html>not json", False), (b'{"valid": false}', False)):
+        monkeypatch.setattr(ovsr.urllib.request, "urlopen", lambda req, timeout, raw=raw: _Resp(raw))
+        assert ovsr.verify_remote({}, "s", 1) is want, raw
+
+    def down(req, timeout):
+        raise ovsr.urllib.error.URLError("refused")
+    monkeypatch.setattr(ovsr.urllib.request, "urlopen", down)
+    assert ovsr.verify_remote({}, "s", 1) is None
+
+
+def test_ask_refuses_unknown_attention_id(tmp_path, monkeypatch, capsys):
+    d = setup(tmp_path, monkeypatch)
+    assert run(d, ["ask"], monkeypatch, dict(ASK, attention_id="worker-54:waiting-human:-")) == 2
+    assert "no such attention item: worker-54:waiting-human:-" in capsys.readouterr().err
+    assert inbox.get_item(conn_for(d), 1) is None
+    run(d, ["report"], monkeypatch, REPORT)
+    assert run(d, ["ask"], monkeypatch, dict(ASK, attention_id="worker-54:waiting-human:-")) == 0
+
+
+def test_close_done_clears_its_attention_item(tmp_path, monkeypatch, capsys):
+    import auth
+    import config
+    import server
+    d = setup(tmp_path, monkeypatch)
+    aid = "worker-54:waiting-human:-"
+    run(d, ["report"], monkeypatch, REPORT)
+    run(d, ["ask"], monkeypatch, dict(ASK, attention_id=aid))
+    assert run(d, ["close", "I-1", "done"], monkeypatch) == 0
+    assert aid not in {i["id"] for i in S.load_state(Path(d) / "state.json")["attention"]}
+    capsys.readouterr()
+    run(d, ["inbox"], monkeypatch)
+    assert "A:" + aid not in capsys.readouterr().out
+    auth.write_auth(Path(d) / "inbox-auth.json", auth.hash_password("pw"))
+    app = server.App(d, dict(config.CFG))
+    try:
+        assert app.items() == []
+    finally:
+        app.close()
+
+
+def test_close_overtaken_leaves_attention_alone(tmp_path, monkeypatch):
+    d = setup(tmp_path, monkeypatch)
+    aid = "worker-54:waiting-human:-"
+    run(d, ["report"], monkeypatch, REPORT)
+    run(d, ["ask"], monkeypatch, dict(ASK, attention_id=aid))
+    assert run(d, ["close", "I-1", "overtaken"], monkeypatch) == 0
+    assert aid in {i["id"] for i in S.load_state(Path(d) / "state.json")["attention"]}
+
+
+def test_close_validates_reason_and_says_why(tmp_path, monkeypatch, capsys):
+    d = setup(tmp_path, monkeypatch)
+    run(d, ["ask"], monkeypatch, ASK)
+    capsys.readouterr()
+    assert run(d, ["close", "I-1", "finished"], monkeypatch) == 2
+    assert "done, overtaken, expired, superseded" in capsys.readouterr().err
+    assert inbox.get_item(conn_for(d), 1)["status"] == "open"
+    assert run(d, ["close", "I-9", "done"], monkeypatch) == 1
+    assert "no such item: I-9" in capsys.readouterr().err
+    assert run(d, ["close", "I-1", "done"], monkeypatch) == 0
+    assert run(d, ["close", "I-1", "done"], monkeypatch) == 1
+    assert "already closed: I-1 (done)" in capsys.readouterr().err

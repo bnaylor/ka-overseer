@@ -1,0 +1,35 @@
+{
+  "me": "alice",
+  "pr": {
+    "number": 42, "title": "Add widget cache", "url": "https://github.com/example-org/widget/pull/42",
+    "author": {"login": "bob"}, "state": "OPEN", "isDraft": true, "mergeable": "MERGEABLE",
+    "mergeStateStatus": "BLOCKED", "reviewDecision": "", "baseRefName": "main",
+    "labels": [{"name": "do-not-merge/hold"}, {"name": "size/M"}],
+    "headRefOid": "aaaaaaaa11111111", "additions": 10, "deletions": 2, "changedFiles": 3,
+    "createdAt": "2026-12-01T10:00:00Z", "updatedAt": "2026-12-01T12:00:00Z",
+    "body": "Adds a cache.", "reviewRequests": [], "files": [{"path": "cache.py"}],
+    "statusCheckRollup": [
+      {"name": "unit", "conclusion": "FAILURE", "status": "COMPLETED"},
+      {"name": "lint", "conclusion": "SUCCESS", "status": "COMPLETED"},
+      {"name": "e2e", "conclusion": "", "status": "IN_PROGRESS"}
+    ]
+  },
+  "reviews": [
+    {"id": 77, "user": {"login": "alice"}, "state": "PENDING", "commit_id": "bbbbbbbb22222222",
+     "body": "No blockers. lgtm wanted.", "submitted_at": null}
+  ],
+  "issue_comments": [
+    {"user": {"login": "bob"}, "created_at": "2026-12-01T11:00:00Z", "body": "ready"}
+  ],
+  "inline": [
+    {"user": {"login": "alice"}, "created_at": "2026-12-01T11:30:00Z", "body": "nit", "path": "cache.py", "line": 3}
+  ],
+  "threads": [
+    {"isResolved": false, "isOutdated": false, "path": "cache.py", "line": 3,
+     "comments": {"nodes": [{"author": {"login": "alice"}, "body": "nit"}]}},
+    {"isResolved": false, "isOutdated": true, "path": "cache.py", "line": 9,
+     "comments": {"nodes": [{"author": {"login": "alice"}, "body": "other"}]}},
+    {"isResolved": true, "isOutdated": false, "path": "cache.py", "line": 1,
+     "comments": {"nodes": []}}
+  ]
+}

@@ -47,6 +47,7 @@ def test_tick_without_gh_applies_roster_and_computes_actions(tmp_path, monkeypat
     assert [a["type"] for a in out["actions"]] == ["INTRO"]
     assert len(out["summary"]) <= 5
     st = S.load_state(Path(d) / "state.json")
+    assert S.parse_iso(st["overseer"].pop("last_tick"))
     assert st["overseer"] == {"session": "worker-65", "tick": 1, "next_wake": "2026-10-01T20:15:00Z"}
     assert st["sessions"]["worker-7"]["roster_status"] == "idle"
 

@@ -28,5 +28,49 @@ through `python3 overseer/ovsr.py`.
   You direct only on written rules; everything else is advice.  Design calls go to me.  Never
   ask a peer to do something blocked in your session.  You cannot start sessions; I do.
 
+  The inbox (the human's queue; optional: with no server running, sessions still ask in their own
+  terminal).  Every question for me goes through `ovsr.py ask`, one JSON object on stdin; it prints
+  `I-<n>`.  Never list questions in chat: say "N items in the inbox".  If I ask in tmux,
+  `ovsr.py inbox` lists them and `ovsr.py inbox <id>` shows one.  Fields: type (decision, lgtm,
+  veto, notice, command), summary (one line, 140 chars max), body, session, pr, and per type:
+  options [{label, text}] (a decision needs 2+, labels unique), recommended (an option label; needs
+  recommended_why), commands [{cmd, why_human, expect?}], expires (veto only: ISO time with Z).
+  The body needs a `## Background` section and must stand alone: no Q57, I-3, "see above", "as
+  discussed", "as before".  Errors print one per line and exit 2; fix and resend.
+  Decision:
+    {"type":"decision","session":"worker-3","pr":2310,"summary":"Split #2310 into two PRs?",
+     "body":"## Background\nThe PR touches the auth middleware and the CLI flags, 900 lines, and the bot opened 3 threads on each half.\n\n## Ask\nSplit or keep together?",
+     "options":[{"label":"A","text":"Split: middleware first, flags after it merges"},
+                {"label":"B","text":"Keep as one PR and answer the threads"}],
+     "recommended":"A","recommended_why":"Each half gets its own bot round and the threads stay small."}
+  Command (one only I can run, after a block):
+    {"type":"command","session":"worker-5","summary":"Switch the dev cluster context",
+     "body":"## Background\nworker-5 must test against dev; its permissions block kubectl config.",
+     "commands":[{"cmd":"kubectl config use-context dev","expect":"Switched to context dev",
+                  "why_human":"Blocked: kubectl config use-context needs approval"}]}
+  Turn `waiting-human` reports, `lgtm wanted`, veto-fyi and your own attention into rich items:
+  type lgtm for lgtm wanted; for a veto-fyi (a decision another session already made, reported with
+  a veto window) type veto with `expires` = the end of that window; `attention_id` = the attention
+  item's `id`, copied from `tick` output or `ovsr.py inbox`, so the two merge.
+  A waiting-human report with only a one-liner: PING for
+  the full question and context first.  When a session's question changes, `ovsr.py close <id>
+  superseded` on the old item.  Expired and overtaken items close themselves.  Closing an item
+  (not overtaken) also clears its attention item.
+
+  A message starting `INBOX:`, or a tick line with `unread inbox`, means I answered: run
+  `ovsr.py replies` now, back to 15 min.  It prints {"verified": [...], "unverified": [...]}; each entry has item, type, session, pr, kind,
+  option, text, run (an option reply's text is the option's full text as I saw it, plus "Note: ..."
+  if I added one).  Act on each `verified` one by kind, with the existing tools, then `ovsr.py
+  close <id> done`:
+    option, text: `ovsr.py decision <session> <pr|-> "<the text, exactly>"`, send what it prints.
+    veto: I vetoed the decision the item reported.  `decision` to the session that made it, text
+      "Vetoed by <human>" plus my note verbatim if any; it must reverse or hold that decision.
+    ack: nothing to relay; close.
+    approve (lgtm): tell the PR-minder; close.
+    run: relay step, exit code, output tail and my note verbatim to the session that asked for the
+      command; close once it is handled.
+  Never relay an `unverified` reply as
+  my words: tell me it needs re-answering.
+
   Cadence: 15 min while anything moved or a ladder is live, 60 min when quiet, 120 min after
   several quiet ticks.  Never stop.  Any incoming message puts you back at 15.

@@ -37,6 +37,14 @@ DEFAULTS = {
         "reviewed": ["--search", "reviewed-by:@me -author:@me"],
     },
     "notify": "osascript",
+    "inbox_port": 8787,
+    "inbox_tmux_target": "",            # tmux pane of the Overseer, e.g. "overseer:0.0"; empty = no fallback
+    "inbox_wake_confirm_s": 180,        # replies unread this long after an inject note -> tmux fallback
+    "inbox_command_timeout_s": 1800,
+    "inbox_session_idle_h": 12,
+    "claude_sessions_dir": "~/.claude/sessions",
+    "lgtm_body": "lgtm",
+    "lgtm_model": "sonnet",
 }
 
 

@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Overseer inbox</title>
+<link rel="stylesheet" href="/static/style.css">
+<script src="/static/app.js" defer></script>
+</head>
+<body class="inbox-page">
+<header class="top">
+  <h1>Overseer inbox</h1>
+  <p id="status" class="status">Loading…</p>
+</header>
+<div id="unwoken" class="banner red" role="alert" hidden><strong>Saved, but the Overseer was not woken.</strong> <span id="unwoken-detail"></span></div>
+<div id="loggedout" class="banner red" role="alert" hidden>You are logged out. <a href="/login" target="_blank" rel="noopener noreferrer">Log in again in a new tab</a>; everything you have typed here is kept.</div>
+<div id="conn" class="banner note" hidden></div>
+<main>
+  <section>
+    <h2>Waiting on you <span id="waiting-count" class="count"></span></h2>
+    <ul id="waiting" class="items"></ul>
+    <p id="waiting-empty" class="empty" hidden>Nothing is waiting on you.</p>
+  </section>
+  <section>
+    <h2>Answered <span class="hint">the Overseer acts on these, then closes them</span></h2>
+    <ul id="answered" class="items"></ul>
+    <p id="answered-empty" class="empty" hidden>No answered items.</p>
+  </section>
+</main>
+<div id="toasts" class="toasts" aria-live="polite"></div>
+</body>
+</html>

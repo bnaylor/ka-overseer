@@ -50,6 +50,12 @@ Tell the human, in a few lines:
 - The Overseer is a Claude Code session started in `~/ka-overseer` with `briefs/overseer-loop.txt`
   as a self-paced `/loop` prompt.  Offer to become it: if they say yes, invoke the `loop` skill
   with that file's contents.
+- **Optional, the inbox:** a localhost web page where the Overseer queues decisions and commands for
+  them.  Tell them to run `python3 ~/ka-overseer/overseer/server.py set-password` (it prompts, so
+  they type it, not you), then `python3 ~/ka-overseer/overseer/server.py serve` in its own tmux
+  pane, and open http://localhost:8787.  If the Overseer runs on a VM:
+  `gcloud compute ssh <vm> -- -L 8787:localhost:8787` from their laptop.  For a tmux wake fallback
+  set `inbox_tmux_target` in `overseer/config.json`.  Skip it and everything works as before.
 - **Highly recommended:** add at least a planner from `role-examples/planner.md`, and look at the
   other role examples for the minders that would help them most.
 - Add the sentence in `briefs/minder-report-in.txt` to their other loop prompts so new sessions
