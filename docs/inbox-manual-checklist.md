@@ -3,16 +3,26 @@
 Run once on the VM before relying on the inbox. The page was built and tested in a sandbox with no
 browser and no TCP bind, so these steps have never been run.
 
-Setup, in a scratch dir:
+Setup, in a scratch dir. Heredocs, not `echo`: zsh's `echo` turns the `\n` inside the JSON into a raw
+newline, which is invalid JSON. Set `PR` to a real PR number for the lgtm item.
 ```
-D=$(mktemp -d); cp overseer/config.example.json "$D"/ 2>/dev/null || true
+D=$(mktemp -d); PR=1234; NOW=$(date -u +%FT%TZ)
 python3 overseer/server.py --dir "$D" set-password
-echo '{"type":"decision","summary":"Keep the feature switch?","session":"worker-1","pr":12,"body":"## Background\nIt is on. <img src=x onerror=alert(1)>","options":[{"label":"A","text":"Keep it"},{"label":"B","text":"Drop it"}],"recommended":"A","recommended_why":"less churn"}' | python3 overseer/ovsr.py --dir "$D" ask
-echo '{"type":"veto","summary":"Merging the relay change at 5pm","session":"worker-2","body":"## Background\nGoes ahead unless vetoed.","expires":"2026-12-31T17:00:00Z"}' | python3 overseer/ovsr.py --dir "$D" ask
-echo '{"type":"command","summary":"Say hello","body":"## Background\nA test command.","commands":[{"cmd":"echo hello","expect":"hello","why_human":"test"}]}' | python3 overseer/ovsr.py --dir "$D" ask
-echo '{"updated":"'$(date -u +%FT%TZ)'","overseer":{"session":"overseer","tick":1,"next_wake":null},"attention":[{"id":"rm:lgtm-wanted:<real PR>","kind":"lgtm-wanted","session":"rm","pr":<real PR>,"what":"lgtm wanted","since":"'$(date -u +%FT%TZ)'"}]}' > "$D/state.json"
+python3 overseer/ovsr.py --dir "$D" ask <<'EOF'
+{"type":"decision","summary":"Keep the feature switch?","session":"worker-1","pr":12,"body":"## Background\nIt is on. <img src=x onerror=alert(1)>","options":[{"label":"A","text":"Keep it"},{"label":"B","text":"Drop it"}],"recommended":"A","recommended_why":"less churn"}
+EOF
+python3 overseer/ovsr.py --dir "$D" ask <<'EOF'
+{"type":"veto","summary":"Merging the relay change at 5pm","session":"worker-2","body":"## Background\nGoes ahead unless vetoed.","expires":"2026-12-31T17:00:00Z"}
+EOF
+python3 overseer/ovsr.py --dir "$D" ask <<'EOF'
+{"type":"command","summary":"Say hello","body":"## Background\nA test command.","commands":[{"cmd":"echo hello","expect":"hello","why_human":"test"}]}
+EOF
+cat > "$D/state.json" <<EOF
+{"updated":"$NOW","overseer":{"session":"overseer","tick":1,"next_wake":null},"attention":[{"id":"rm:lgtm-wanted:$PR","kind":"lgtm-wanted","session":"rm","pr":$PR,"what":"lgtm wanted","since":"$NOW"}]}
+EOF
 python3 overseer/server.py --dir "$D" serve
 ```
+Each `ask` prints `I-1`, `I-2`, `I-3`; an `invalid JSON` line means the item was not created.
 
 Open http://localhost:8787 through the tunnel (`gcloud compute ssh <vm> -- -L 8787:localhost:8787`), then check:
 
