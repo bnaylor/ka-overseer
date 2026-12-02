@@ -386,3 +386,21 @@ def test_a_kept_worktree_is_never_offered_for_removal(ws, tmp_path):
 def test_the_example_keep_file_parses():
     keep = W.load_keep(os.path.join(os.path.dirname(W.__file__), "worktree-keep.example.json"))
     assert keep and all(os.path.isabs(k) for k in keep)
+
+
+def test_a_pr_pushed_under_another_branch_name_is_found_by_head(ws):
+    state = S.empty_state()
+    head = git(ws["local"], "rev-parse", "HEAD")
+    S.pr(state, 42).update(state="MERGED", head=head[:8], url="https://github.com/acme/widget/pull/42")
+    S.pr(state, 43).update(state="OPEN", head=head[:8], url="https://github.com/other/repo/pull/43")   # another repo: never
+    rows = by_name(W.refresh(state, NOW, fake_prs(ws, {}), roots=[str(ws["root"])]))
+    assert rows["widget-local"]["pr"]["number"] == 42
+    assert rows["widget-open"]["pr"] is None                       # no PR has its head
+
+
+def test_pr_by_head_needs_a_head_and_a_repo():
+    s = S.empty_state()
+    S.pr(s, 1).update(head="abcdef12", url="https://github.com/acme/widget/pull/1")
+    assert W.pr_by_head(s, {"head": None, "repo": "acme/widget"}) is None
+    assert W.pr_by_head(s, {"head": "abcdef1234", "repo": None}) is None
+    assert W.pr_by_head(s, {"head": "abcdef1234", "repo": "acme/widget"})["number"] == 1

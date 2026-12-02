@@ -304,6 +304,19 @@ def load_keep(path=None):
     return {os.path.realpath(os.path.expanduser(k)): v for k, v in raw.items()}
 
 
+def pr_by_head(state, row):
+    """A PR whose head commit is this worktree's HEAD, from the snapshot's PR rows.  A session that pushed its
+    worktree under another branch name (git push origin HEAD:fix/x) has no PR for the local branch name."""
+    head = row.get("head") or ""
+    if len(head) < 8 or not row.get("repo"):
+        return None
+    for num, p in (state.get("prs") or {}).items():
+        url = p.get("url") or ""
+        if p.get("head") and head.startswith(p["head"]) and f"github.com/{row['repo']}/pull/" in url:
+            return {"repo": row["repo"], "number": int(num), "state": p.get("state"), "url": url, "head_oid": head}
+    return None
+
+
 def refresh(state, now, find_prs, roots=None, keep_path=None):
     """Scan, attach PRs, owners and status, and store the result in state["worktrees"]. Returns the rows.
 
@@ -321,6 +334,8 @@ def refresh(state, now, find_prs, roots=None, keep_path=None):
             r["pr_error"] = "the clone's remote is not a GitHub repo"
         if r["pr"] is None and r["pr_error"]:
             r["pr"] = previous.get((r["path"], r["branch"]))   # GitHub hiccup: keep what the last tick knew
+        if r["pr"] is None and not r["pr_error"]:
+            r["pr"] = pr_by_head(state, r)                      # pushed under another branch name, or detached
         if r["unpushed"] and r["pr"] and r["pr"].get("head_oid") and not r["missing"]:
             try:
                 r["unpushed"] = unpushed(r["path"], r["pr"]["head_oid"])
