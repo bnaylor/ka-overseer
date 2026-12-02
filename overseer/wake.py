@@ -188,6 +188,8 @@ class Waker:
         self._pending = True
 
     def decide(self, now, oldest_unconsumed_ts, count):
+        if count == 0:
+            self._unwoken = False  # everything was consumed, late or not
         if self._pending and (self._last_note is None or now - self._last_note >= self.coalesce_s):
             return "inject"
         if self._last_path == "inject" and not self._tmux_done:
@@ -211,7 +213,7 @@ class Waker:
             self._unwoken = False
         else:
             self._tmux_done = True
-            self._unwoken = not ok and not self._inject_ok
+            self._unwoken = not ok  # tmux only runs after a failed or unconfirmed inject
 
     def status(self) -> dict:
         return {"path": self._last_path, "ok": self._last_ok, "ts": self._last_note,

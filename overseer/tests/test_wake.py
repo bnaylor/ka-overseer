@@ -128,3 +128,15 @@ def test_overseer_name(tmp_path):
     assert wake.overseer_name(tmp_path) is None
     (tmp_path / "OVERSEER").write_text("overseer\nignored\n")
     assert wake.overseer_name(tmp_path) == "overseer"
+
+
+def test_waker_unwoken_when_inject_unconfirmed_and_tmux_fails():
+    w = wake.Waker(confirm_s=180)
+    w.sent("inject", True, 0)
+    assert w.decide(180, -1, 1) == "tmux"
+    w.sent("tmux", False, 180, "no tmux target")
+    assert w.status()["unwoken"] is True
+    assert w.decide(200, -1, 1) is None
+    assert w.status()["unwoken"] is True
+    assert w.decide(300, None, 0) is None
+    assert w.status()["unwoken"] is False
