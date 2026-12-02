@@ -207,7 +207,7 @@ def test_reply_signs_and_verifies(srv):
     assert out == {"valid": False}
     status, _, out = srv.request("POST", "/internal/verify", {"reply": reply, "sig": "0" * 64})
     assert out == {"valid": False}
-    assert srv.app.waker._pending is True
+    assert srv.app._wake_req is True
 
 
 def test_reply_option_carries_option_text(srv):

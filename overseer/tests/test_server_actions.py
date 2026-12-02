@@ -4,6 +4,7 @@ Over the unix-socket test server from test_server.py; gh, claude, tmux and the C
 never called for real (lgtm.fetch/gh/summarize/approve and wake.inject/tmux_send are replaced)."""
 import copy
 import json
+import threading
 import time
 from pathlib import Path
 
@@ -17,6 +18,7 @@ import wake
 from test_server import LGTM_ATT, UnixHTTPConnection, _write_state, serving
 
 RAW = json.loads((Path(__file__).parent / "fixtures" / "lgtm" / "raw.json").read_text())
+HEAD = RAW["pr"]["headRefOid"]  # the full head SHA the page was shown
 
 
 @pytest.fixture
@@ -96,7 +98,7 @@ def test_run_streams_and_reports_success(srv, no_wake):
     assert r["run"]["step"] == 1 and r["run"]["cmd"] == "echo ok" and r["run"]["exit_code"] == 0
     assert "ok" in r["run"]["tail"] and r["run"]["note"] is None and r["run"]["timed_out"] is False
     assert r["context"]["session"] == "worker-1" and srv.app.verify(r, r["sig"]) is True
-    assert srv.app.waker._pending is True
+    assert srv.app._wake_req is True
     # a finished run streams its stored output, then done
     assert _stream(srv, h, body["run_id"]) == events
     with srv.db() as conn:
@@ -221,6 +223,25 @@ def test_lgtm_view(srv, fake_lgtm):
     assert "1 failing check(s)" in body["warnings"]
     assert "pending review has 2 inline comment(s) that become unresolved threads" in body["warnings"]
     assert any("2 commit(s) since then are unreviewed" in w for w in body["warnings"])
+    assert body["head"] == HEAD and body["view"]["head"] == HEAD[:8]  # full SHA for approve, short for display
+
+
+def test_approve_refuses_head_other_than_shown(srv, fake_lgtm):
+    """Approve acts only on the head the human was shown: a push since then refuses instead of approving it."""
+    n = _lgtm_item(srv)
+    h = srv.login()
+    shown = srv.request("GET", f"/api/items/I-{n}/lgtm", headers=h)[2]["head"]
+    fake_lgtm.raw["pr"]["headRefOid"] = "cccccccc33333333"
+    status, _, body = srv.request("POST", f"/api/items/I-{n}/approve", {"confirm": True, "head": shown}, headers=h)
+    assert status == 409 and body == {"error": "PR changed since shown", "head": "cccccccc33333333"}
+    assert fake_lgtm.approvals == []
+    for bad in ({"confirm": True}, {"confirm": True, "head": ""}, {"confirm": True, "head": 7}):
+        assert srv.request("POST", f"/api/items/I-{n}/approve", bad, headers=h)[0] == 400, bad
+    assert fake_lgtm.approvals == []
+    status, _, body = srv.request("POST", f"/api/items/I-{n}/approve",
+                                  {"confirm": True, "head": "cccccccc33333333"}, headers=h)
+    assert status == 200, body
+    assert fake_lgtm.approvals[0][3] == "cccccccc33333333"
 
 
 def test_lgtm_routes_refuse_other_items(srv, fake_lgtm):
@@ -230,7 +251,7 @@ def test_lgtm_routes_refuse_other_items(srv, fake_lgtm):
     h = srv.login()
     assert srv.request("GET", f"/api/items/I-{d}/lgtm", headers=h)[0] == 400
     assert srv.request("GET", f"/api/items/I-{d}/lgtm/summary", headers=h)[0] == 400
-    assert srv.request("POST", f"/api/items/I-{d}/approve", {"confirm": True}, headers=h)[0] == 400
+    assert srv.request("POST", f"/api/items/I-{d}/approve", {"confirm": True, "head": HEAD}, headers=h)[0] == 400
     assert srv.request("GET", "/api/items/I-99/lgtm", headers=h)[0] == 404
     assert fake_lgtm.approvals == []
 
@@ -238,25 +259,25 @@ def test_lgtm_routes_refuse_other_items(srv, fake_lgtm):
 def test_approve_needs_confirm_then_approves(srv, fake_lgtm, no_wake):
     n = _lgtm_item(srv)
     h = srv.login()
-    status, _, body = srv.request("POST", f"/api/items/I-{n}/approve", {"confirm": False}, headers=h)
+    status, _, body = srv.request("POST", f"/api/items/I-{n}/approve", {"confirm": False, "head": HEAD}, headers=h)
     assert status == 409 and body["needs_confirm"] is True and "1 failing check(s)" in body["warnings"]
     assert fake_lgtm.approvals == []
-    status, _, body = srv.request("POST", f"/api/items/I-{n}/approve", {"confirm": True}, headers=h)
+    status, _, body = srv.request("POST", f"/api/items/I-{n}/approve", {"confirm": True, "head": HEAD}, headers=h)
     assert status == 200, body
     assert fake_lgtm.approvals == [(3348, srv.app.cfg["repo"], "alice", "aaaaaaaa11111111", srv.app.cfg["lgtm_body"])]
     with srv.db() as conn:
         r = inbox.get_item(conn, n)["replies"][0]
     assert r["kind"] == "approve" and r["text"].startswith("approved #")
     assert r["text"] == "approved #3348 at bbbbbbbb (head aaaaaaaa)"
-    assert srv.app.verify(r, r["sig"]) is True and srv.app.waker._pending is True
-    assert srv.request("POST", f"/api/items/I-{n}/approve", {"confirm": "yes"}, headers=h)[0] == 400
+    assert srv.app.verify(r, r["sig"]) is True and srv.app._wake_req is True
+    assert srv.request("POST", f"/api/items/I-{n}/approve", {"confirm": "yes", "head": HEAD}, headers=h)[0] == 400
 
 
 def test_approve_blocked_merged(srv, fake_lgtm):
     fake_lgtm.raw["pr"]["state"] = "MERGED"
     n = _lgtm_item(srv)
     h = srv.login()
-    status, _, body = srv.request("POST", f"/api/items/I-{n}/approve", {"confirm": True}, headers=h)
+    status, _, body = srv.request("POST", f"/api/items/I-{n}/approve", {"confirm": True, "head": HEAD}, headers=h)
     assert status == 409 and body == {"blockers": ["PR is MERGED"]}
     assert fake_lgtm.approvals == []
 
@@ -266,7 +287,7 @@ def test_approve_closed_item_409(srv, fake_lgtm):
     with srv.db() as conn:
         inbox.close_item(conn, n, "done", "2026-12-02T11:00:00Z")
     h = srv.login()
-    status, _, body = srv.request("POST", f"/api/items/I-{n}/approve", {"confirm": True}, headers=h)
+    status, _, body = srv.request("POST", f"/api/items/I-{n}/approve", {"confirm": True, "head": HEAD}, headers=h)
     assert status == 409 and body == {"error": "item closed"}
     assert fake_lgtm.approvals == []
 
@@ -278,7 +299,7 @@ def test_approve_uses_pr_as_shown(srv, fake_lgtm):
     with srv.db() as conn:
         conn.execute("UPDATE items SET pr = 666 WHERE id = ?", (n,))
         conn.commit()
-    status, _, body = srv.request("POST", f"/api/items/I-{n}/approve", {"confirm": True}, headers=h)
+    status, _, body = srv.request("POST", f"/api/items/I-{n}/approve", {"confirm": True, "head": HEAD}, headers=h)
     assert status == 409 and body == {"error": "item changed since shown"}
     assert fake_lgtm.approvals == []
 
@@ -289,7 +310,7 @@ def test_approve_gh_error_502(srv, fake_lgtm, monkeypatch):
     monkeypatch.setattr(lgtm, "approve", boom)
     n = _lgtm_item(srv)
     h = srv.login()
-    status, _, body = srv.request("POST", f"/api/items/I-{n}/approve", {"confirm": True}, headers=h)
+    status, _, body = srv.request("POST", f"/api/items/I-{n}/approve", {"confirm": True, "head": HEAD}, headers=h)
     assert status == 502 and "read-back" in body["error"]
     with srv.db() as conn:
         assert inbox.get_item(conn, n)["replies"] == []
@@ -300,7 +321,7 @@ def test_approve_bare_attention_item(srv, fake_lgtm, no_wake):
     h = srv.login()
     ref = "A:" + LGTM_ATT["id"]
     assert srv.request("GET", f"/api/items/{ref}/lgtm", headers=h)[0] == 200
-    status, _, body = srv.request("POST", f"/api/items/{ref}/approve", {"confirm": True}, headers=h)
+    status, _, body = srv.request("POST", f"/api/items/{ref}/approve", {"confirm": True, "head": HEAD}, headers=h)
     assert status == 200, body
     assert fake_lgtm.approvals[0][0] == 3348
     with srv.db() as conn:
@@ -340,7 +361,7 @@ def test_action_routes_need_session_and_csrf(srv, fake_lgtm):
     m = _lgtm_item(srv)
     h = srv.login()
     posts = [(f"/api/items/I-{n}/run", {"step": 1}), ("/api/runs/1/send", {}),
-             (f"/api/items/I-{m}/approve", {"confirm": True})]
+             (f"/api/items/I-{m}/approve", {"confirm": True, "head": HEAD})]
     for url, body in posts:
         assert srv.request("POST", url, body)[0] == 401, url
         assert srv.request("POST", url, body, headers={"Cookie": h["Cookie"]})[0] == 403, url
@@ -409,6 +430,42 @@ def test_wake_thread_runs_without_a_page(tmp_path, no_wake, monkeypatch):
         s.request("POST", "/api/items/I-1/reply", {"kind": "ack"}, headers=h)
         assert _wait(lambda: no_wake) == [("inject", wake.note(1))]
     assert not s.app._wake_thread.is_alive()
+
+
+def test_api_not_blocked_while_wake_delivers(tmp_path, monkeypatch):
+    """A slow inject holds only the wake lock: the API keeps answering, other ticks skip, nothing is lost."""
+    entered, release, calls = threading.Event(), threading.Event(), []
+
+    def slow_inject(d, name, body):
+        calls.append(body)
+        entered.set()
+        release.wait(10)
+        return True, ""
+    monkeypatch.setattr(wake, "inject", slow_inject)
+    monkeypatch.setattr(wake, "tmux_send", lambda target, body: calls.append(("tmux", body)) or (True, ""))
+    with serving(tmp_path) as s:
+        with s.db() as conn:
+            for _ in range(2):
+                inbox.create_item(conn, {"type": "notice", "summary": "fyi", "body": "## Background\nx"},
+                                  "2026-12-02T10:00:00Z")
+        h = s.login()
+        assert s.request("POST", "/api/items/I-1/reply", {"kind": "ack"}, headers=h)[0] == 200
+        t = threading.Thread(target=s.app.wake_tick)
+        t.start()
+        try:
+            assert entered.wait(5)
+            started = time.monotonic()
+            assert s.request("GET", "/api/items", headers=h)[0] == 200
+            assert s.request("POST", "/api/items/I-2/reply", {"kind": "ack"}, headers=h)[0] == 200
+            s.app.wake_tick()  # another caller while one delivers: skips instead of queueing or double-sending
+            assert time.monotonic() - started < 2
+            assert calls == [wake.note(1)]
+        finally:
+            release.set()
+            t.join(5)
+        assert not t.is_alive()
+        # the reply made during the delivery still wants a wake: it wasn't cleared by that delivery's sent()
+        assert s.app._wake_req is True
 
 
 # ---------------------------------------------------------------- CLI

@@ -117,11 +117,16 @@ class App:
         self.snapshots = {}
         self._made = set()  # items this process materialized from attention; only these take A: replies
         self.waker = Waker(cfg["inbox_wake_confirm_s"])
+        self._wake_req = False  # a reply wants a wake; handed to the Waker by wake_tick (set under _lock)
+        self._wake_status = self.waker.status()  # copy for listing(), refreshed after each delivery
         self.log_requests = True
         self.closing = threading.Event()
-        # _lock guards the db connection, sessions, snapshots and the waker; _login_lock serializes
-        # logins so concurrent guesses can't slip past the rate limit, without stalling the API on scrypt.
+        # _lock guards the db connection, sessions, snapshots, _wake_req and _wake_status; _wake_lock guards
+        # the Waker itself and is held across a delivery, so the API never waits on inject or tmux;
+        # _login_lock serializes logins so concurrent guesses can't slip past the rate limit, without
+        # stalling the API on scrypt.
         self._lock = threading.RLock()
+        self._wake_lock = threading.Lock()
         self._login_lock = threading.Lock()
         self._approve_lock = threading.Lock()  # one approve at a time; held across the gh calls, not _lock
         self._conn = inbox.connect(self.db_path)
@@ -230,7 +235,7 @@ class App:
         state = self._state()
         with self._lock:
             rev = inbox.rev(self._conn)
-            wake = self.waker.status()
+            wake = dict(self._wake_status)
         ov = state["overseer"]
         return {"rev": rev, "repo": self.cfg["repo"], "items": self.items(state), "wake": wake,
                 "overseer": {"updated": state.get("updated"), "next_wake": ov.get("next_wake"), "tick": ov.get("tick")}}
@@ -326,7 +331,7 @@ class App:
             context = {k: shown[k] for k in CONTEXT_FIELDS}
             rec = inbox.add_reply(self._conn, n, kind, self._iso(), option=option, text=text, key=self.key,
                                   context=context)
-            self.waker.request(self.now())
+            self._wake_req = True
         return rec
 
     def verify(self, reply, sig):
@@ -432,7 +437,7 @@ class App:
                                   context=context)
             entry["sent"] = True
             inbox.mark_run_sent(self._conn, run_id)
-            self.waker.request(self.now())
+            self._wake_req = True
         return rec
 
     # -- lgtm items
@@ -486,7 +491,8 @@ class App:
 
     def lgtm_view(self, item_ref):
         raw, f, since, warns, blocks = self._lgtm_facts(self._lgtm_pr(item_ref))
-        return {"view": lgtm.view(raw, f, since), "warnings": warns, "blockers": blocks}
+        # head in full: the page sends it back with approve, which refuses if the PR has moved since
+        return {"view": lgtm.view(raw, f, since), "warnings": warns, "blockers": blocks, "head": f["head"]}
 
     def lgtm_summary(self, item_ref):
         pr = self._lgtm_pr(item_ref)
@@ -501,11 +507,14 @@ class App:
                 inbox.cache_put(self._conn, pr, f["head"], summary, self._iso())
         return summary
 
-    def approve(self, item_ref, confirm):
-        """Approve the PR of a live lgtm item as the human: refuse on blockers, ask again on warnings."""
+    def approve(self, item_ref, confirm, head):
+        """Approve the PR of a live lgtm item as the human, at the head the page showed (`head`, full SHA):
+        refuse if the PR has moved since, refuse on blockers, ask again on warnings."""
         with self._approve_lock:
             pr = self._lgtm_pr(item_ref)
             raw, f, since, warns, blocks = self._lgtm_facts(pr)
+            if f["head"] != head:
+                raise Conflict({"error": "PR changed since shown", "head": f["head"]})
             if blocks:
                 raise Conflict({"blockers": blocks})
             if warns and not confirm:
@@ -541,12 +550,18 @@ class App:
 
     def wake_tick(self):
         """Carry out the Waker's decision. Runs once per open event stream per tick and from the background
-        loop, so it is idempotent (the Waker rate-limits) and holds _lock throughout: a reply's request()
-        can't land between decide() and sent() and be cleared unsent."""
-        with self._lock:
-            if self.closing.is_set():
-                return
-            rows = inbox.unconsumed(self._conn)
+        loop, so it is idempotent (the Waker rate-limits). _wake_lock is held from decide() through delivery
+        to sent(), so two callers can't double-deliver; a caller that finds it held skips this tick. _lock
+        is held only to read the replies and take the pending request, never during inject or tmux. A reply
+        saved mid-delivery sets _wake_req again, so that delivery's sent() can't clear it unsent."""
+        if not self._wake_lock.acquire(blocking=False):
+            return
+        try:
+            with self._lock:
+                if self.closing.is_set():
+                    return
+                rows = inbox.unconsumed(self._conn)
+                requested, self._wake_req = self._wake_req, False
             oldest = None
             for r in rows:
                 try:
@@ -555,6 +570,8 @@ class App:
                     continue
                 oldest = ts if oldest is None else min(oldest, ts)
             now = self.now()
+            if requested:
+                self.waker.request(now)
             path = self.waker.decide(now, oldest, len(rows))
             if path is None:
                 return
@@ -565,6 +582,11 @@ class App:
             else:
                 ok, err = wake.tmux_send(self.cfg["inbox_tmux_target"], body)
             self.waker.sent(path, ok, now, err)
+            status = self.waker.status()
+            with self._lock:
+                self._wake_status = status
+        finally:
+            self._wake_lock.release()
         sys.stderr.write(f"wake: {path} {'ok' if ok else 'failed: ' + err} ({body})\n")
 
 
@@ -789,10 +811,13 @@ class _Handler(BaseHTTPRequestHandler):
 
     @route("POST", "/api/items/([^/]+)/approve")
     def api_approve(self, ref):
-        confirm = self._body().get("confirm", False)
+        b = self._body()
+        confirm, head = b.get("confirm", False), b.get("head")
         if not isinstance(confirm, bool):
             raise BadRequest("confirm must be true or false")
-        rec = self.app.approve(ref, confirm)
+        if not (isinstance(head, str) and head):
+            raise BadRequest("head (the full head SHA shown) is required")
+        rec = self.app.approve(ref, confirm, head)
         self._json(200, {"reply_id": rec["id"], "text": rec["text"]})
 
     @route("GET", "/api/events")
