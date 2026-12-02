@@ -89,6 +89,18 @@ def test_notify_falls_back_to_tmux_then_a_bell(monkeypatch, capsys):
     assert capsys.readouterr().err == '\aNOTIFY Overseer: worker-1 is "waiting"\n'
 
 
+def test_notify_tmux_shows_a_hash_literally(monkeypatch, capsys):
+    # tmux expands its message as a format, and #(...) in a format runs a
+    # shell command. The text comes from session reports, so every # is
+    # doubled and tmux shows it as written.
+    calls = []
+    monkeypatch.setattr(R.shutil, "which", lambda name: f"/usr/bin/{name}" if name == "tmux" else None)
+    monkeypatch.setattr(R.subprocess, "run", lambda cmd, **kw: calls.append(cmd))
+    monkeypatch.setenv("TMUX", "/tmp/tmux-1/default,1,0")
+    R.notify("Overseer", "#7 waiting: #(touch /tmp/pwned) #{pane_id}")
+    assert calls == [["tmux", "display-message", "-d", "10000", "Overseer: ##7 waiting: ##(touch /tmp/pwned) ##{pane_id}"]]
+
+
 def test_notify_none_stays_silent(monkeypatch, capsys):
     monkeypatch.setitem(R.CFG, "notify", "none")
     assert _notify_with(monkeypatch, {"osascript"}) == []
