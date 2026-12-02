@@ -4,6 +4,7 @@ Over the unix-socket test server from test_server.py; gh, claude, tmux and the C
 never called for real (lgtm.fetch/gh/summarize/approve and wake.inject/tmux_send are replaced)."""
 import copy
 import json
+import re
 import threading
 import time
 from pathlib import Path
@@ -442,6 +443,11 @@ def test_materialized_item_keeps_snapshot_of_bare(srv, monkeypatch):
 
 # ---------------------------------------------------------------- wake loop
 
+def _is_note1(body):
+    """One reply on I-1, stamped with the send time so Claude Code never drops it as a repeat."""
+    return re.fullmatch(r"INBOX: 1 new reply \(I-1, \d\d:\d\d:\d\d\) - run ovsr.py replies", body) is not None
+
+
 def test_wake_tick_injects_then_falls_back(tmp_path, no_wake):
     with serving(tmp_path, inbox_wake_confirm_s=0.2) as s:
         with s.db() as conn:
@@ -450,12 +456,12 @@ def test_wake_tick_injects_then_falls_back(tmp_path, no_wake):
         h = s.login()
         assert s.request("POST", "/api/items/I-1/reply", {"kind": "ack"}, headers=h)[0] == 200
         s.app.wake_tick()
-        assert no_wake == [("inject", wake.note(1))]
+        assert [(p, _is_note1(b)) for p, b in no_wake] == [("inject", True)]
         s.app.wake_tick()  # idempotent: nothing more until the confirm window passes
-        assert no_wake == [("inject", wake.note(1))]
+        assert len(no_wake) == 1
         time.sleep(0.3)
         s.app.wake_tick()
-        assert no_wake == [("inject", wake.note(1)), ("tmux", wake.note(1))]
+        assert [(p, _is_note1(b)) for p, b in no_wake] == [("inject", True), ("tmux", True)]
         s.app.wake_tick()
         assert len(no_wake) == 2
         assert s.app.waker.status()["path"] == "tmux"
@@ -470,7 +476,7 @@ def test_wake_thread_runs_without_a_page(tmp_path, no_wake, monkeypatch):
                               "2026-12-02T10:00:00Z")
         h = s.login()
         s.request("POST", "/api/items/I-1/reply", {"kind": "ack"}, headers=h)
-        assert _wait(lambda: no_wake) == [("inject", wake.note(1))]
+        assert [(p, _is_note1(b)) for p, b in _wait(lambda: no_wake)] == [("inject", True)]
     assert not s.app._wake_thread.is_alive()
 
 
@@ -501,7 +507,7 @@ def test_api_not_blocked_while_wake_delivers(tmp_path, monkeypatch):
             assert s.request("POST", "/api/items/I-2/reply", {"kind": "ack"}, headers=h)[0] == 200
             s.app.wake_tick()  # another caller while one delivers: skips instead of queueing or double-sending
             assert time.monotonic() - started < 2
-            assert calls == [wake.note(1)]
+            assert len(calls) == 1 and _is_note1(calls[0])
         finally:
             release.set()
             t.join(5)

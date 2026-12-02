@@ -14,3 +14,4 @@ overseer/worktree-keep.json
 overseer/config.json
 overseer/inbox.db*
 overseer/inbox-auth.json
+overseer/inbox.port

@@ -238,7 +238,8 @@ class App:
             wake = dict(self._wake_status)
         ov = state["overseer"]
         return {"rev": rev, "repo": self.cfg["repo"], "items": self.items(state), "wake": wake,
-                "overseer": {"updated": state.get("updated"), "next_wake": ov.get("next_wake"), "tick": ov.get("tick")}}
+                "overseer": {"updated": state.get("updated"), "last_tick": ov.get("last_tick"),
+                             "next_wake": ov.get("next_wake"), "tick": ov.get("tick")}}
 
     def _attention(self, aid):
         for a in self._state()["attention"]:
@@ -588,7 +589,8 @@ class App:
             path = self.waker.decide(now, oldest, len(rows))
             if path is None:
                 return
-            body = wake.note(len(rows))
+            body = wake.note(len(rows), inbox.display_id(rows[-1]["item_id"]) if rows else None,
+                             time.strftime("%H:%M:%S", time.localtime(now)))
             if path == "inject":
                 ok, err = wake.inject(os.path.expanduser(self.cfg["claude_sessions_dir"]),
                                       wake.overseer_name(self.dir), body)
@@ -918,6 +920,9 @@ def cmd_serve(dir, host, port):
         app.close()
         raise
     app.start_waker()
+    # ovsr.py replies asks this port to verify signatures; --port N would otherwise leave it asking the default.
+    port_file = Path(dir) / "inbox.port"
+    port_file.write_text(f"{app.port}\n")
     print(f"inbox on http://{host}:{app.port}/", flush=True)
     try:
         httpd.serve_forever()
@@ -926,6 +931,10 @@ def cmd_serve(dir, host, port):
     finally:
         httpd.server_close()
         app.close()
+        try:
+            port_file.unlink()
+        except OSError:
+            pass
     return 0
 
 

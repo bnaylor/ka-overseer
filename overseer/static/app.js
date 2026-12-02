@@ -938,8 +938,8 @@
   function renderStatus(ov, wake) {
     const s = $("#status");
     s.replaceChildren();
-    if (ov.updated) {
-      const t = tsEl(ov.updated, null, "tick");
+    if (ov.last_tick) {
+      const t = tsEl(ov.last_tick, null, "tick");
       t.dataset.stale = "30";
       s.append("Overseer last tick ", t);
       if (ov.tick != null) s.append(" (#" + ov.tick + ")");

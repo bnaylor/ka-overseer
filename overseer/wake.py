@@ -21,7 +21,9 @@ import subprocess
 import time
 from pathlib import Path
 
-NOTE = "INBOX: {n} new repl{ies} - run ovsr.py replies"
+# Claude Code drops a note identical to one it got in the last 30 s, so every note names the newest
+# reply's item and the time it was sent.
+NOTE = "INBOX: {n} new repl{ies} ({where}) - run ovsr.py replies"
 
 FROM_URI = "uds:/dev/null"
 FROM_NAME = "overseer-inbox"
@@ -33,8 +35,10 @@ _OPEN = f"<{_TAG}"
 _CLOSE = f"</{_TAG}>"
 
 
-def note(n: int) -> str:
-    return NOTE.format(n=n, ies="y" if n == 1 else "ies")
+def note(n: int, item: str = None, at: str = "") -> str:
+    """item: the newest unconsumed reply's item (I-12); at: the send time (14:03:22)."""
+    where = ", ".join(x for x in (item, at) if x) or "-"
+    return NOTE.format(n=n, ies="y" if n == 1 else "ies", where=where)
 
 
 # ---- vendored from c2c ferry/registry.py ----
@@ -119,6 +123,8 @@ def encode_frames(token: str, user_msg: dict) -> bytes:
 # ---- delivery ----
 
 def find_session(sessions_dir: str, name: str, is_alive=pid_alive):
+    if not name:  # an unnamed session must never match a missing name
+        return None
     live = [s for s in read_sessions(sessions_dir, is_alive)
             if protocol_ok(s) and s.get("name") == name]
     live.sort(key=lambda s: s.get("statusUpdatedAt", 0), reverse=True)
@@ -130,6 +136,8 @@ def frames(token: str, body: str, msg_id: str) -> bytes:
 
 
 def inject(sessions_dir: str, name: str, body: str):
+    if not name:
+        return False, "no overseer name"
     entry = find_session(sessions_dir, name)
     if not entry:
         return False, "no session"

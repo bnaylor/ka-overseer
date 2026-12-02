@@ -251,6 +251,12 @@ def unconsumed(conn):
     return [_decode_reply(r) for r in rows]
 
 
+def unconsumed_count(conn):
+    """len(unconsumed(conn)) without decoding the rows."""
+    return conn.execute("SELECT COUNT(*) FROM replies r JOIN items i ON i.id = r.item_id"
+                        " WHERE r.consumed = 0").fetchone()[0]
+
+
 def mark_consumed(conn, ids):
     if not ids:
         return

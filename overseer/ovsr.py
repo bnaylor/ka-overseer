@@ -2,6 +2,7 @@
 import argparse
 import json
 import re
+import sqlite3
 import sys
 import urllib.error
 import urllib.request
@@ -121,14 +122,22 @@ def _notify_new(state):
 
 
 def _finish(p, state):
+    """Save, sync the inbox, render. Returns the count of unread inbox replies (0 if the inbox is unreadable):
+    the inbox is optional, so a broken inbox.db costs one stderr line, never the command or the render."""
     _notify_new(state)
     S.save_state(state, p.state)
-    conn = I.connect(p.inbox)
+    unread = 0
     try:
-        I.sync(conn, {i["id"] for i in state["attention"]}, S.now_iso())
-    finally:
-        conn.close()
+        conn = I.connect(p.inbox)
+        try:
+            I.sync(conn, {i["id"] for i in state["attention"]}, S.now_iso())
+            unread = I.unconsumed_count(conn)
+        finally:
+            conn.close()
+    except (sqlite3.Error, OSError) as e:
+        print(f"inbox sync failed: {e}", file=sys.stderr)
     _render(p, state)
+    return unread
 
 
 def cmd_report(p, a):
@@ -222,9 +231,10 @@ def _tick_locked(p, a, state, now, gh_errors, fresh):
     retired = S.retire_due(state, now)
     ov = state["overseer"]
     ov["tick"] = (ov.get("tick") or 0) + 1
+    ov["last_tick"] = now              # the inbox page's "last tick"; "updated" moves on every report too
     if a.next_wake:
         ov["next_wake"] = a.next_wake
-    _finish(p, state)
+    unread = _finish(p, state)
     summary = []
     if new:
         summary.append("needs you: " + "; ".join(f"{i['session']} {i['what']}" for i in new))
@@ -240,7 +250,10 @@ def _tick_locked(p, a, state, now, gh_errors, fresh):
     wt = (state.get("worktrees") or {}).get("rows") or []
     cleanup = sum(1 for r in wt if r["status"] in ("cleanup", "missing"))
     wt_part = f", {cleanup} worktree{'s' if cleanup != 1 else ''} to clean up" if cleanup else ""
-    summary.append(f"tick {ov['tick']}, {len(state['attention'])} open attention{wt_part}, next wake {ov.get('next_wake') or 'unset'}")
+    # A wake note can be missed; unread replies ride the tick line so the next tick catches them.
+    unread_part = f", {unread} unread inbox repl{'y' if unread == 1 else 'ies'}" if unread else ""
+    summary.append(f"tick {ov['tick']}, {len(state['attention'])} open attention{wt_part}{unread_part}, "
+                   f"next wake {ov.get('next_wake') or 'unset'}")
     summary = summary[:4] + summary[-1:] if len(summary) > 5 else summary   # the tick line always survives the cap
     print(json.dumps({"actions": actions, "new_attention": new, "gh_errors": gh_errors, "summary": summary}, indent=1))
     return 0
@@ -386,9 +399,22 @@ def verify_remote(reply, sig, port):
                                  headers={"Content-Type": "application/json"}, method="POST")
     try:
         with urllib.request.urlopen(req, timeout=2) as resp:
-            return bool(json.load(resp).get("valid"))
-    except (OSError, ValueError):  # URLError and timeouts are OSErrors
+            raw = resp.read()
+    except OSError:  # URLError and timeouts are OSErrors
         return None
+    try:
+        d = json.loads(raw)
+    except ValueError:
+        return False  # something answered, but not the inbox server
+    return isinstance(d, dict) and d.get("valid") is True
+
+
+def _inbox_port(p):
+    """The port `server.py serve` wrote at startup; the configured one when no server left a file."""
+    try:
+        return int((p.dir / "inbox.port").read_text().strip())
+    except (OSError, ValueError):
+        return CFG["inbox_port"]
 
 
 def cmd_ask(p, a):
@@ -403,6 +429,11 @@ def cmd_ask(p, a):
     if errs:
         for e in errs:
             print(e, file=sys.stderr)
+        return 2
+    aid = rec.get("attention_id")
+    if aid and aid not in {i["id"] for i in _load(p)["attention"]}:
+        # sync would close it as overtaken at the next write: refuse it now instead
+        print(f"no such attention item: {aid}", file=sys.stderr)
         return 2
     conn = I.connect(p.inbox)
     try:
@@ -477,10 +508,11 @@ _REPLY_ROW_KEYS = ("id", "item_id", "ts", "kind", "option", "text", "run", "cont
 def cmd_replies(p, a):
     conn = I.connect(p.inbox)
     verified, unverified = [], []
+    port = _inbox_port(p)
     try:
         rows = I.unconsumed(conn)
         for r in rows:
-            ok = verify_remote({k: r[k] for k in _REPLY_ROW_KEYS}, r["sig"], CFG["inbox_port"])
+            ok = verify_remote({k: r[k] for k in _REPLY_ROW_KEYS}, r["sig"], port)
             # Who the answer is for comes from the signed context (the item as the human saw it), not the
             # items row, which any local process can edit. The join is only for rows written without one.
             about = r["context"] if isinstance(r.get("context"), dict) else r
@@ -490,7 +522,8 @@ def cmd_replies(p, a):
             if ok:
                 verified.append(entry)
             else:
-                entry["why"] = "bad signature" if ok is False else "server not running"
+                entry["why"] = ("not signed by the running server (restarted or forged)" if ok is False
+                                else "server not running")
                 unverified.append(entry)
         I.mark_consumed(conn, [r["id"] for r in rows])
     finally:
@@ -500,13 +533,29 @@ def cmd_replies(p, a):
 
 
 def cmd_close(p, a):
+    if a.reason not in I.CLOSE_REASONS:
+        print(f"reason must be one of: {', '.join(I.CLOSE_REASONS)}", file=sys.stderr)
+        return 2
     n = I.parse_id(a.id)
     conn = I.connect(p.inbox)
     try:
-        ok = n is not None and I.close_item(conn, n, a.reason, S.now_iso())
+        item = I.get_item(conn, n) if n is not None else None
+        if item is None:
+            print(f"no such item: {a.id}", file=sys.stderr)
+            return 1
+        if not I.close_item(conn, n, a.reason, S.now_iso()):
+            print(f"already closed: {I.display_id(n)} ({item.get('closed_reason') or 'closed'})", file=sys.stderr)
+            return 1
     finally:
         conn.close()
-    return 0 if ok else 1
+    # Closing the ask settles the attention item it stands for, or the bare item would reappear in the inbox.
+    # overtaken means the attention item is already gone.
+    aid = item.get("attention_id")
+    if aid and a.reason != "overtaken":
+        state = _load(p)
+        if S.clear_attention(state, aid):
+            _finish(p, state)
+    return 0
 
 
 def main(argv=None):

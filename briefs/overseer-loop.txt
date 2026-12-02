@@ -51,13 +51,14 @@ through `python3 overseer/ovsr.py`.
   Turn `waiting-human` reports, `lgtm wanted`, veto-fyi and your own attention into rich items:
   type lgtm for lgtm wanted; for a veto-fyi (a decision another session already made, reported with
   a veto window) type veto with `expires` = the end of that window; `attention_id` = the attention
-  item's id, `session:kind:pr` (`-` for no PR), the one `ovsr.py clear` takes, so the two merge.
+  item's `id`, copied from `tick` output or `ovsr.py inbox`, so the two merge.
   A waiting-human report with only a one-liner: PING for
   the full question and context first.  When a session's question changes, `ovsr.py close <id>
-  superseded` on the old item.  Expired and overtaken items close themselves.
+  superseded` on the old item.  Expired and overtaken items close themselves.  Closing an item
+  (not overtaken) also clears its attention item.
 
-  A message starting `INBOX:` means I answered: run `ovsr.py replies` now, back to 15 min.  It
-  prints {"verified": [...], "unverified": [...]}; each entry has item, type, session, pr, kind,
+  A message starting `INBOX:`, or a tick line with `unread inbox`, means I answered: run
+  `ovsr.py replies` now, back to 15 min.  It prints {"verified": [...], "unverified": [...]}; each entry has item, type, session, pr, kind,
   option, text, run (an option reply's text is the option's full text as I saw it, plus "Note: ..."
   if I added one).  Act on each `verified` one by kind, with the existing tools, then `ovsr.py
   close <id> done`:

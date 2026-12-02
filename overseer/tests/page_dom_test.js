@@ -125,7 +125,7 @@ EventSource.CLOSED = 2;
 
 // ---------------------------------------------------------------- items
 
-const OV = {updated: new Date().toISOString(), next_wake: null, tick: 7};
+const OV = {updated: new Date().toISOString(), last_tick: new Date().toISOString(), next_wake: null, tick: 7};
 const WAKE = {path: null, ok: null, ts: null, error: null, unwoken: false};
 function item(id, extra) {
   return Object.assign({id, type: "decision", status: "open", summary: "Summary " + id, session: "w1", pr: 12,
@@ -306,6 +306,13 @@ const findText = (root, sel, text) => root.querySelectorAll(sel).find((n) => n.t
   sources[0].emit("rev", "7");
   await flush();
   assert.ok(!$("#unwoken").hidden);
+
+  // "last tick" is the Overseer's own tick, not the last write to state (any report moves "updated")
+  assert.ok($("#status").textContent.includes("Overseer last tick"));
+  srv.listing = Object.assign(listing([lg, i4, i3]), {overseer: {updated: new Date().toISOString(), last_tick: null, next_wake: null, tick: null}});
+  sources[0].emit("rev", "8");
+  await flush();
+  assert.ok($("#status").textContent.includes("Overseer has not ticked yet"));
 
   console.log("ok");
   process.exit(0);

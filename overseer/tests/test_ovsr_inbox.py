@@ -72,7 +72,7 @@ def test_replies_verified_and_unverified(tmp_path, monkeypatch, capsys):
     assert [r["option"] for r in out["verified"]] == ["A"]
     assert out["verified"][0]["item"] == "I-1"
     assert [r["text"] for r in out["unverified"]] == ["actually B"]
-    assert out["unverified"][0]["why"] == "bad signature"
+    assert out["unverified"][0]["why"] == "not signed by the running server (restarted or forged)"
     assert run(d, ["replies"], monkeypatch) == 0
     assert json.loads(capsys.readouterr().out) == {"verified": [], "unverified": []}
 
@@ -126,3 +126,135 @@ def test_finish_syncs_inbox(tmp_path, monkeypatch):
     run(d, ["report"], monkeypatch, REPORT.replace("waiting-human: which side moves", "working"))
     item = inbox.get_item(conn_for(d), 1)
     assert item["status"] == "closed" and item["closed_reason"] == "overtaken"
+
+
+# ---------------------------------------------------------------- final-review fixes
+
+def _quiet_tick(d, monkeypatch, capsys):
+    monkeypatch.setattr(ovsr, "_live_roster", lambda: [])
+    capsys.readouterr()
+    rc = run(d, ["tick", "--no-gh"], monkeypatch)
+    return rc, capsys.readouterr()
+
+
+def test_broken_inbox_db_never_breaks_a_command(tmp_path, monkeypatch, capsys):
+    d = setup(tmp_path, monkeypatch)
+    (Path(d) / "inbox.db").write_text("this is not a sqlite database, just text " * 200)
+    assert run(d, ["report"], monkeypatch, REPORT) == 0
+    assert "inbox sync failed:" in capsys.readouterr().err
+    (Path(d) / "dashboard.html").unlink()
+    rc, out = _quiet_tick(d, monkeypatch, capsys)
+    assert rc == 0 and "inbox sync failed:" in out.err
+    assert json.loads(out.out)["summary"]
+    assert (Path(d) / "dashboard.html").exists()
+
+
+def test_tick_counts_unread_replies(tmp_path, monkeypatch, capsys):
+    d = setup(tmp_path, monkeypatch)
+    rc, out = _quiet_tick(d, monkeypatch, capsys)
+    assert "unread" not in json.loads(out.out)["summary"][-1]
+    _two_replies(d)
+    rc, out = _quiet_tick(d, monkeypatch, capsys)
+    assert "2 unread inbox replies" in json.loads(out.out)["summary"][-1]
+
+
+def test_tick_records_last_tick_and_report_does_not(tmp_path, monkeypatch, capsys):
+    d = setup(tmp_path, monkeypatch)
+    run(d, ["report"], monkeypatch, REPORT)
+    assert "last_tick" not in S.load_state(Path(d) / "state.json")["overseer"]
+    _quiet_tick(d, monkeypatch, capsys)
+    assert S.load_state(Path(d) / "state.json")["overseer"]["last_tick"]
+
+
+def test_replies_uses_port_the_server_wrote(tmp_path, monkeypatch, capsys):
+    d = setup(tmp_path, monkeypatch)
+    p = ovsr.Paths(d)
+    assert ovsr._inbox_port(p) == ovsr.CFG["inbox_port"]
+    (Path(d) / "inbox.port").write_text("garbage\n")
+    assert ovsr._inbox_port(p) == ovsr.CFG["inbox_port"]
+    (Path(d) / "inbox.port").write_text("9123\n")
+    assert ovsr._inbox_port(p) == 9123
+    _two_replies(d)
+    ports = []
+    monkeypatch.setattr(ovsr, "verify_remote", lambda reply, sig, port: ports.append(port) or True)
+    assert run(d, ["replies"], monkeypatch) == 0
+    assert ports == [9123, 9123]
+
+
+class _Resp:
+    def __init__(self, raw):
+        self.raw = raw
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+    def read(self):
+        return self.raw
+
+
+def test_verify_remote_wants_a_dict_saying_valid_true(monkeypatch):
+    for raw, want in ((b'{"valid": true}', True), (b'{"valid": "yes"}', False), (b'[1]', False),
+                      (b'"valid"', False), (b"<html>not json", False), (b'{"valid": false}', False)):
+        monkeypatch.setattr(ovsr.urllib.request, "urlopen", lambda req, timeout, raw=raw: _Resp(raw))
+        assert ovsr.verify_remote({}, "s", 1) is want, raw
+
+    def down(req, timeout):
+        raise ovsr.urllib.error.URLError("refused")
+    monkeypatch.setattr(ovsr.urllib.request, "urlopen", down)
+    assert ovsr.verify_remote({}, "s", 1) is None
+
+
+def test_ask_refuses_unknown_attention_id(tmp_path, monkeypatch, capsys):
+    d = setup(tmp_path, monkeypatch)
+    assert run(d, ["ask"], monkeypatch, dict(ASK, attention_id="worker-54:waiting-human:-")) == 2
+    assert "no such attention item: worker-54:waiting-human:-" in capsys.readouterr().err
+    assert inbox.get_item(conn_for(d), 1) is None
+    run(d, ["report"], monkeypatch, REPORT)
+    assert run(d, ["ask"], monkeypatch, dict(ASK, attention_id="worker-54:waiting-human:-")) == 0
+
+
+def test_close_done_clears_its_attention_item(tmp_path, monkeypatch, capsys):
+    import auth
+    import config
+    import server
+    d = setup(tmp_path, monkeypatch)
+    aid = "worker-54:waiting-human:-"
+    run(d, ["report"], monkeypatch, REPORT)
+    run(d, ["ask"], monkeypatch, dict(ASK, attention_id=aid))
+    assert run(d, ["close", "I-1", "done"], monkeypatch) == 0
+    assert aid not in {i["id"] for i in S.load_state(Path(d) / "state.json")["attention"]}
+    capsys.readouterr()
+    run(d, ["inbox"], monkeypatch)
+    assert "A:" + aid not in capsys.readouterr().out
+    auth.write_auth(Path(d) / "inbox-auth.json", auth.hash_password("pw"))
+    app = server.App(d, dict(config.CFG))
+    try:
+        assert app.items() == []
+    finally:
+        app.close()
+
+
+def test_close_overtaken_leaves_attention_alone(tmp_path, monkeypatch):
+    d = setup(tmp_path, monkeypatch)
+    aid = "worker-54:waiting-human:-"
+    run(d, ["report"], monkeypatch, REPORT)
+    run(d, ["ask"], monkeypatch, dict(ASK, attention_id=aid))
+    assert run(d, ["close", "I-1", "overtaken"], monkeypatch) == 0
+    assert aid in {i["id"] for i in S.load_state(Path(d) / "state.json")["attention"]}
+
+
+def test_close_validates_reason_and_says_why(tmp_path, monkeypatch, capsys):
+    d = setup(tmp_path, monkeypatch)
+    run(d, ["ask"], monkeypatch, ASK)
+    capsys.readouterr()
+    assert run(d, ["close", "I-1", "finished"], monkeypatch) == 2
+    assert "done, overtaken, expired, superseded" in capsys.readouterr().err
+    assert inbox.get_item(conn_for(d), 1)["status"] == "open"
+    assert run(d, ["close", "I-9", "done"], monkeypatch) == 1
+    assert "no such item: I-9" in capsys.readouterr().err
+    assert run(d, ["close", "I-1", "done"], monkeypatch) == 0
+    assert run(d, ["close", "I-1", "done"], monkeypatch) == 1
+    assert "already closed: I-1 (done)" in capsys.readouterr().err

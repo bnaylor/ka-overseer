@@ -184,8 +184,39 @@ def test_items_merge_attention(srv):
     assert bare["bare"] is True and bare["id"] == "A:rm:lgtm-wanted:3348" and bare["type"] == "lgtm"
     assert bare["body_html"] == ""
     assert body["repo"] == config.CFG["repo"]
-    assert body["overseer"] == {"updated": "2026-12-02T10:00:00Z", "next_wake": None, "tick": 7}
+    assert body["overseer"] == {"updated": "2026-12-02T10:00:00Z", "last_tick": None, "next_wake": None, "tick": 7}
     assert body["rev"] >= 1 and "unwoken" in body["wake"]
+
+
+def test_serve_writes_port_file_and_removes_it(tmp_path, monkeypatch):
+    auth.write_auth(tmp_path / "inbox-auth.json", auth.hash_password("pw"))
+    seen = {}
+
+    class FakeHTTPD:
+        def serve_forever(self):
+            seen["port"] = (tmp_path / "inbox.port").read_text()
+            raise KeyboardInterrupt
+
+        def server_close(self):
+            pass
+
+    def fake_make_server(app, addr, **kw):
+        app.port = addr[1]
+        return FakeHTTPD()
+    monkeypatch.setattr(server, "make_server", fake_make_server)
+    assert server.cmd_serve(str(tmp_path), "127.0.0.1", 9123) == 0
+    assert seen["port"] == "9123\n"
+    assert not (tmp_path / "inbox.port").exists()
+
+
+def test_listing_reports_last_tick_not_last_write(srv):
+    _write_state(srv.app, [])
+    st = json.loads(srv.app.state_path.read_text())
+    st["overseer"]["last_tick"] = "2026-12-02T09:45:00Z"  # a report since then moved "updated", not this
+    srv.app.state_path.write_text(json.dumps(st))
+    body = srv.request("GET", "/api/items", headers=srv.login())[2]
+    assert body["overseer"]["last_tick"] == "2026-12-02T09:45:00Z"
+    assert body["overseer"]["updated"] == "2026-12-02T10:00:00Z"
 
 
 def test_reply_signs_and_verifies(srv):
@@ -302,7 +333,7 @@ def test_context_edited_in_db_is_unverified(srv, monkeypatch, capsys):
     monkeypatch.setattr(ovsr, "verify_remote", lambda reply, sig, port: srv.app.verify(reply, sig))
     assert ovsr.main(["--dir", str(srv.app.dir), "replies"]) == 0
     out = json.loads(capsys.readouterr().out)
-    assert out["verified"] == [] and out["unverified"][0]["why"] == "bad signature"
+    assert out["verified"] == [] and out["unverified"][0]["why"].startswith("not signed by the running server")
 
 
 def test_planted_attention_item_does_not_capture_bare_reply(srv):

@@ -74,9 +74,23 @@ def test_inject_no_token(tmp_path):
     assert wake.inject(str(tmp_path), "overseer", "x") == (False, "no token")
 
 
+def test_inject_without_overseer_name_never_matches_unnamed(tmp_path):
+    _write_entry(tmp_path, os.getpid(), name=None, messagingSocketPath="/nonexistent/s")
+    assert wake.find_session(str(tmp_path), None, is_alive=lambda pid: True) is None
+    assert wake.inject(str(tmp_path), None, "x") == (False, "no overseer name")
+    assert wake.inject(str(tmp_path), "", "x") == (False, "no overseer name")
+
+
+def test_note_is_unique_and_keeps_prefix():
+    a = wake.note(1, "I-12", "14:03:22")
+    assert a == "INBOX: 1 new reply (I-12, 14:03:22) - run ovsr.py replies"
+    assert wake.note(1, "I-12", "14:03:27") != a
+    assert wake.note(3, "I-4", "09:00:00").startswith("INBOX: 3 new replies (I-4, ")
+
+
 def test_tmux_send_args():
     calls = []
-    note = wake.NOTE.format(n=1, ies="y")
+    note = wake.note(1, "I-1", "14:03:22")
     ok, err = wake.tmux_send("ov:0.0", note, run=lambda a, **k: calls.append(a))
     assert (ok, err) == (True, "")
     assert calls == [["tmux", "send-keys", "-t", "ov:0.0", "-l", note],
