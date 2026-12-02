@@ -333,3 +333,13 @@ def test_an_older_installs_top_level_logs_move_into_logs_once(tmp_path):
     (tmp_path / "reports.log").write_text("stray\n")          # a later stray file never overwrites the moved log
     ovsr.Paths(str(tmp_path))
     assert p.log.read_text().count("\n") == 1
+
+
+def test_a_cap_hold_starts_a_drift_review_like_a_drift_check(tmp_path, monkeypatch):
+    launched = []
+    monkeypatch.setattr(ovsr.D, "launch", lambda state, pr, rounds, cap, d, now: launched.append(pr) or True)
+    st = S.empty_state()
+    S.pr(st, 7)["rounds"] = 6
+    acts = [{"type": "ATTENTION", "kind": "cap-hold", "pr": 7}, {"type": "HOLD", "kind": "cap-hold", "pr": 7},
+            {"type": "ATTENTION", "kind": "orphan", "pr": 8}]
+    assert ovsr._drift_tick(ovsr.Paths(tmp_path), st, acts, S.now_iso()) == [7] and launched == [7]

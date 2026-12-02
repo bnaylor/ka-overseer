@@ -2,6 +2,7 @@
 from datetime import timedelta
 
 import state as S
+from config import CFG
 from gh_snapshot import ROUND_CAP
 
 SILENT_FACTOR = 2
@@ -11,6 +12,9 @@ CONFLICT_HOURS = 1        # a conflict blocks merge as hard as a red (rule 22); 
 NO_REVIEWER_HOURS = 24
 INTRO_GRACE_MIN = 5          # short-lived sessions come and go; do not INTRO until one has lived this long
 SKIP_PING = {"waiting"}          # gone sessions never reach the ladder: compute_actions skips them
+# Authors whose PRs get a /hold from the Overseer at the round cap (e.g. a bot that opens its own PRs and can run
+# one far past its rounds).  Held once per round count, so a round the human releases can be capped again.
+CAP_HOLD_AUTHORS = set(CFG.get("cap_hold_authors") or ())
 
 
 def _age(now, ts):
@@ -44,6 +48,12 @@ def _escalate(state, now, name, row, pr, kind, reason, actions):
             actions.append(_action("PING", name, pr, kind, reason, ladder + 1))
 
 
+def _waiting_threads(p):
+    """Open threads still waiting on the owner: an open thread whose last reply is the owner's waits on the reviewer."""
+    w = p.get("unanswered_threads")
+    return (p.get("unresolved_threads") or 0) if w is None else w
+
+
 def compute_actions(state, now, default_cadence_min=30):
     actions = []
     me = (state.get("overseer") or {}).get("session")
@@ -58,7 +68,8 @@ def compute_actions(state, now, default_cadence_min=30):
         cadence = timedelta(minutes=(row.get("cadence_min") or default_cadence_min))
         silent = _age(now, row["last_report"] or row["last_poke"])   # never reported: the INTRO is the anchor
         owned = [(int(n), p) for n, p in state["prs"].items()
-                 if p["owner"] == name and p.get("state") in S.OPEN_PR_STATES]
+                 if p["owner"] == name and p.get("state") in S.OPEN_PR_STATES
+                 and not p.get("test_copy")]   # a do-not-merge twin is never meant to merge; its reds and threads are expected
         pinged_this_pass = False
         for num, p in owned:
             # round cap: STOP once
@@ -84,16 +95,16 @@ def compute_actions(state, now, default_cadence_min=30):
                 _escalate(state, now, name, row, num, "conflict",
                           f"#{num} conflicts with main, owner silent {CONFLICT_HOURS}h+; merge main (rule 22)", actions)
                 pinged_this_pass = True
-            elif (p.get("unresolved_threads") or 0) > 0 and not p.get("hold") and moved is not None \
+            elif _waiting_threads(p) > 0 and not p.get("hold") and moved is not None \
                     and moved >= timedelta(hours=THREADS_HOURS) and silent is not None \
                     and silent >= timedelta(hours=THREADS_HOURS) \
                     and row.get("role") != "review-minder":      # a held PR is parked on purpose; its threads wait with it
                 _escalate(state, now, name, row, num, "threads",
-                          f"#{num} has {p['unresolved_threads']} unresolved threads untouched {THREADS_HOURS}h+, owner silent", actions)
+                          f"#{num} has {_waiting_threads(p)} unanswered threads untouched {THREADS_HOURS}h+, owner silent", actions)
                 pinged_this_pass = True
             elif moved_after_report and silent is not None and silent >= SILENT_FACTOR * cadence \
                     and not ((row["status"] == "waiting-review" or (p.get("lgtm") and p.get("checks") == "green"))
-                             and (p.get("unresolved_threads") or 0) == 0):
+                             and _waiting_threads(p) == 0):
                 # a PR parked on a human, or lgtm'd and green (Tide owns it), moves for Tide and label reasons;
                 # only new threads or a red make it a stall
                 _escalate(state, now, name, row, num, "stalled",
@@ -113,11 +124,22 @@ def compute_actions(state, now, default_cadence_min=30):
                 if not _open(state, name, "no-reviewer", num) and not S.snoozed(state, name, "no-reviewer", num) \
                         and p.get("no_reviewer_sent") != (p.get("head") or "-"):
                     actions.append(_action("ADVICE", name, num, "no-reviewer",
-                                           f"#{num} parked waiting-review with no reviewer for a day; a reviewer auto-assigns only after a clean bot round, so check the latest round is clean and otherwise ask the human"))
+                                           f"#{num} parked waiting-review with no reviewer for a day; a reviewer auto-assigns only after a clean bot round, so check the latest round is clean and whether a human already reviewed it (a review clears the request). "
+                                           f"If it is genuinely stuck, re-request a review once; do not hunt for reviewers or ask {CFG['human']}"))
         if not owned and row["roster_status"] == "idle" and row["status"] == "working" \
                 and not str(row.get("driver") or "").startswith("loop") \
                 and silent is not None and silent >= SILENT_FACTOR * cadence:
             _escalate(state, now, name, row, None, "stalled", "roster idle but last report said working", actions)
+    for num, p in state["prs"].items():
+        if p.get("author") not in CAP_HOLD_AUTHORS or p.get("state") not in S.OPEN_PR_STATES or p.get("draft"):
+            continue
+        rounds = p.get("rounds") or 0
+        if rounds >= ROUND_CAP and not p.get("hold") and (p.get("cap_hold_rounds") is None or rounds > p["cap_hold_rounds"]):
+            actions.append(_action("HOLD", p["author"], int(num), "cap-hold",
+                                   f"#{num} by {p['author']} at {rounds} gating rounds (cap {ROUND_CAP}): post /hold "
+                                   f"(clears when {CFG['human']} releases a round or approves as-is) and run a drift check"))
+            actions.append(_action("ATTENTION", p["author"], int(num), "cap-hold",
+                                   f"#{num} ({p['author']}) held at round {rounds}; drift check, then release or trim", None))
     return actions
 
 
@@ -131,6 +153,9 @@ def apply_actions(state, actions, now):
                 row["ladder"] = a["ladder"]
         if a.get("kind") == "human-review" and a.get("pr") is not None:
             S.pr(state, a["pr"])["human_blocker_sent"] = a["at"]     # once per review, not once per tick
+        if a["type"] == "HOLD" and a.get("pr") is not None:
+            p = S.pr(state, a["pr"])
+            p["cap_hold_rounds"] = p.get("rounds") or 0
         if a.get("kind") == "no-reviewer" and a.get("pr") is not None:
             p = S.pr(state, a["pr"])
             p["no_reviewer_sent"] = p.get("head") or "-"            # once per head, not once per tick

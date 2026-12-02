@@ -241,7 +241,7 @@ def _drift_tick(p, state, actions, now):
     """Every drift-check ATTENTION starts a headless drift review of that PR (once per head)."""
     started = []
     for x in actions:
-        if x["type"] == "ATTENTION" and x.get("kind") == "drift-check" and x.get("pr") is not None:
+        if x["type"] == "ATTENTION" and x.get("kind") in ("drift-check", "cap-hold") and x.get("pr") is not None:
             rounds = (state["prs"].get(str(x["pr"])) or {}).get("rounds")
             if D.launch(state, x["pr"], rounds, G.ROUND_CAP, p.dir / "drift", now):
                 started.append(x["pr"])

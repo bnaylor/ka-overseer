@@ -315,3 +315,49 @@ def test_no_reviewer_advice_fires_once_per_head():
     assert types(X.compute_actions(s, T_PLUS_2D), "ADVICE") == []      # sent for this head already
     s["prs"]["5"]["head"] = "bbbbbbbb"
     assert types(X.compute_actions(s, T_PLUS_2D), "ADVICE")            # a new head can earn it again
+
+
+def test_answered_threads_do_not_ping():
+    s = base()
+    s["prs"]["5"].update(unresolved_threads=3, unanswered_threads=0, last_activity=T0)
+    assert types(X.compute_actions(s, T_PLUS_3H), "PING") == []
+    s["prs"]["5"]["unanswered_threads"] = 1
+    a = types(X.compute_actions(s, T_PLUS_3H), "PING")
+    assert a and a[0]["kind"] == "threads" and "1 unanswered" in a[0]["reason"]
+
+
+def test_test_copy_pr_never_pings():
+    s = base()
+    s["prs"]["5"].update(checks="red", test_copy=True, last_activity=T0)
+    s["sessions"]["worker-1"]["last_report"] = "2026-10-01T17:00:00Z"
+    assert [a for a in X.compute_actions(s, T_PLUS_3H) if a.get("pr") == 5] == []   # session-level silence still counts
+
+
+def test_a_cap_hold_author_at_the_round_cap_gets_one_hold_per_round_count(monkeypatch):
+    monkeypatch.setattr(X, "CAP_HOLD_AUTHORS", {"pr-bot"})     # config cap_hold_authors
+    s = base()
+    s["prs"]["77"] = {**S._pr_row(), "author": "pr-bot", "state": "OPEN", "rounds": 5, "hold": False}
+    assert not [a for a in X.compute_actions(s, T_PLUS_3H) if a["type"] == "HOLD"]     # round 5: no hold yet
+    s["prs"]["77"]["rounds"] = 6
+    a = [x for x in X.compute_actions(s, T_PLUS_3H) if x["pr"] == 77]
+    assert [x["type"] for x in a] == ["HOLD", "ATTENTION"] and a[0]["kind"] == "cap-hold"
+    X.apply_actions(s, a, T_PLUS_3H)
+    assert not [x for x in X.compute_actions(s, T_PLUS_3H) if x["type"] == "HOLD"]     # sent for round 6
+    s["prs"]["77"].update(rounds=7)                                                     # the human released a round
+    assert [x for x in X.compute_actions(s, T_PLUS_3H) if x["type"] == "HOLD"]
+    s["prs"]["77"].update(hold=True)
+    assert not [x for x in X.compute_actions(s, T_PLUS_3H) if x["type"] == "HOLD"]     # already held
+
+
+def test_cap_hold_skips_other_authors_and_drafts(monkeypatch):
+    monkeypatch.setattr(X, "CAP_HOLD_AUTHORS", {"pr-bot"})
+    s = base()
+    s["prs"]["78"] = {**S._pr_row(), "author": "someone", "state": "OPEN", "rounds": 9}
+    s["prs"]["79"] = {**S._pr_row(), "author": "pr-bot", "state": "OPEN", "rounds": 9, "draft": True}
+    assert not [x for x in X.compute_actions(s, T_PLUS_3H) if x["type"] == "HOLD"]
+
+
+def test_no_cap_hold_unless_authors_are_configured():
+    s = base()
+    s["prs"]["77"] = {**S._pr_row(), "author": "pr-bot", "state": "OPEN", "rounds": 9}
+    assert not [x for x in X.compute_actions(s, T_PLUS_3H) if x["type"] == "HOLD"]
