@@ -9,6 +9,7 @@ signed with a key that exists only in this process.
 Layout: App holds the state and logic; Handler maps routes to App calls and enforces Host, session and
 CSRF before any route runs; make_server binds it (TCP 127.0.0.1 for serving, a unix socket for tests).
 """
+import copy
 import hmac
 import json
 import re
@@ -61,9 +62,11 @@ CONTEXT_FIELDS = ("type", "session", "pr", "summary", "attention_id")
 
 
 def _shown_fields(item):
-    """What the human sees of an item and what a reply is bound to; fixed at first sight."""
-    return {"commands": item.get("commands") or [], "options": item.get("options") or [],
-            "recommended": item.get("recommended"), **{k: item.get(k) for k in CONTEXT_FIELDS}}
+    """What the human sees of an item and what a reply is bound to; fixed at first sight. Works for bare
+    attention stand-ins too (their empty fields stay empty)."""
+    return {"body": item.get("body") or "", "commands": item.get("commands") or [],
+            "options": item.get("options") or [], "recommended": item.get("recommended"),
+            "recommended_why": item.get("recommended_why"), **{k: item.get(k) for k in CONTEXT_FIELDS}}
 
 
 # ---------------------------------------------------------------- App: state and logic
@@ -132,7 +135,8 @@ class App:
     # -- items
 
     def shown(self, item):
-        """What the human is shown for this item, fixed at first sight (see _shown_fields)."""
+        """What the human is shown for this item, fixed at first sight (see _shown_fields). Keyed by the
+        item number, or by the "A:<id>" ref for a bare attention stand-in. Callers must not mutate it."""
         with self._lock:
             if item["id"] not in self.snapshots:
                 self.snapshots[item["id"]] = json.loads(json.dumps(_shown_fields(item)))
@@ -140,19 +144,18 @@ class App:
 
     def snapshot(self, item):
         """The command list as first shown; the run endpoint (Task 8) runs this text, never the db's."""
-        return self.shown(item)["commands"]
+        return copy.deepcopy(self.shown(item)["commands"])
 
     def tampered(self, item):
         return _shown_fields(item) != self.shown(item)
 
     def item_view(self, item):
         v = dict(item)
-        if item.get("bare"):
-            v.update(body_html="", commands=[], tampered=False)
-            return v
-        v.update(self.shown(item))
+        v.update(copy.deepcopy(self.shown(item)))  # a copy: nothing the caller does reaches the snapshot
         v["tampered"] = self.tampered(item)
-        v["body_html"] = md.render(item.get("body") or "")
+        v["body_html"] = md.render(v["body"])
+        if item.get("bare"):
+            return v
         v["id"] = inbox.display_id(item["id"])
         if "replies" in v:
             v["replies"] = [{k: val for k, val in r.items() if k != "sig"} for r in v["replies"]]
@@ -195,10 +198,13 @@ class App:
             if n is not None:
                 return n
             a = self._attention(aid)
-            if a is None or not materialize:
+            if not materialize or (a is None and ref not in self.snapshots):
                 raise KeyError(ref)
-            bare = inbox.merge_attention([], [a])[0]
-            rec = {"type": bare["type"], "summary": a.get("what"), "session": a.get("session"), "pr": a.get("pr"),
+            # made from what the human was shown; if state.json's entry has since changed or gone, refuse
+            if a is None or self.tampered(inbox.merge_attention([], [a])[0]):
+                raise Changed("item changed since shown")
+            snap = self.snapshots[ref]
+            rec = {"type": snap["type"], "summary": snap["summary"], "session": snap["session"], "pr": snap["pr"],
                    "body": "", "attention_id": aid}
             n = inbox.create_item(self._conn, rec, self._iso(), validate=False, source="attention")
             self._made.add(n)
@@ -237,7 +243,8 @@ class App:
                 # a bare attention item has no options, so an option reply must not materialize one
                 n = self._resolve(item_ref, materialize=kind != "option")
             except KeyError:
-                if kind == "option" and item_ref.startswith("A:") and self._attention(item_ref[2:]):
+                if kind == "option" and item_ref.startswith("A:") and (
+                        self._attention(item_ref[2:]) or item_ref in self.snapshots):
                     raise BadRequest("option is not one of the item's labels")
                 raise
             item = inbox.get_item(self._conn, n)
@@ -282,10 +289,11 @@ class App:
 
     def poll(self):
         """Work done on every events tick: snapshot what's listed (shrinks the tamper window), then wake."""
+        attention = self._state()["attention"]
         with self._lock:
             listed = inbox.list_items(self._conn)
-        for i in listed:
-            self.snapshot(i)
+        for i in inbox.merge_attention(listed, attention):  # bare stand-ins too
+            self.shown(i)
         self.wake_tick()
 
     def wake_tick(self):

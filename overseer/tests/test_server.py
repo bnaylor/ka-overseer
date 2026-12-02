@@ -314,6 +314,73 @@ def test_planted_attention_item_does_not_capture_bare_reply(srv):
         assert made["session"] == "rm" and made["replies"][0]["context"]["session"] == "rm"
 
 
+def test_bare_reply_refused_when_attention_changed_since_shown(srv):
+    _write_state(srv.app, [LGTM_ATT])
+    h = srv.login()
+    shown = srv.request("GET", "/api/items", headers=h)[2]["items"][0]
+    assert shown["session"] == "rm" and shown["tampered"] is False
+    _write_state(srv.app, [{**LGTM_ATT, "session": "worker-evil", "pr": 99, "what": "lgtm wanted on #99"}])
+    view = srv.request("GET", "/api/items", headers=h)[2]["items"][0]
+    assert (view["session"], view["pr"], view["summary"]) == ("rm", 3348, "lgtm wanted on #3348")
+    assert view["tampered"] is True
+    status, _, body = srv.request("POST", "/api/items/A:rm:lgtm-wanted:3348/reply", {"kind": "ack"}, headers=h)
+    assert status == 409 and body == {"error": "item changed since shown"}
+    with srv.db() as conn:
+        assert inbox.list_items(conn) == []
+
+
+def test_bare_reply_refused_when_attention_gone_since_shown(srv):
+    _write_state(srv.app, [LGTM_ATT])
+    h = srv.login()
+    srv.request("GET", "/api/items/A:rm:lgtm-wanted:3348", headers=h)
+    _write_state(srv.app, [])
+    status, _, body = srv.request("POST", "/api/items/A:rm:lgtm-wanted:3348/reply",
+                                  {"kind": "text", "text": "ok"}, headers=h)
+    assert status == 409 and body == {"error": "item changed since shown"}
+
+
+def test_bare_reply_materializes_from_snapshot(srv):
+    _write_state(srv.app, [LGTM_ATT])
+    h = srv.login()
+    srv.request("GET", "/api/items", headers=h)
+    _write_state(srv.app, [{**LGTM_ATT, "since": "2026-12-02T09:30:00Z"}])  # an unshown field may change
+    assert srv.request("POST", "/api/items/A:rm:lgtm-wanted:3348/reply", {"kind": "ack"}, headers=h)[0] == 200
+    with srv.db() as conn:
+        made = inbox.get_item(conn, 1)
+    assert (made["session"], made["pr"], made["summary"]) == ("rm", 3348, "lgtm wanted on #3348")
+    assert made["replies"][0]["context"] == {"type": "lgtm", "session": "rm", "pr": 3348,
+                                             "summary": "lgtm wanted on #3348", "attention_id": LGTM_ATT["id"]}
+
+
+def test_body_and_recommended_why_snapshotted(srv):
+    with srv.db() as conn:
+        _decision(conn, body="## Background\nThe switch is **on**.", recommended="A", recommended_why="safest")
+    h = srv.login()
+    srv.request("GET", "/api/items/I-1", headers=h)
+    with srv.db() as conn:
+        conn.execute("UPDATE items SET body = '## Background\nDelete it all.', recommended_why = 'trust me'"
+                     " WHERE id = 1")
+        conn.commit()
+    view = srv.request("GET", "/api/items/I-1", headers=h)[2]
+    assert "<strong>on</strong>" in view["body_html"] and "Delete" not in view["body_html"]
+    assert view["body"].endswith("**on**.") and view["recommended_why"] == "safest"
+    assert view["tampered"] is True
+
+
+def test_item_view_returns_copies(srv):
+    with srv.db() as conn:
+        inbox.create_item(conn, {"type": "command", "summary": "run it", "body": "## Background\nx",
+                                 "commands": [{"cmd": "echo a", "why_human": "blocked"}]},
+                          "2026-12-02T10:00:00Z")
+        item = inbox.get_item(conn, 1)
+    v = srv.app.item_view(item)
+    v["commands"][0]["cmd"] = "rm -rf ~"
+    v["options"].append({"label": "Z", "text": "x"})
+    srv.app.snapshot(item)[0]["cmd"] = "rm -rf ~"
+    assert srv.app.snapshot(item) == [{"cmd": "echo a", "why_human": "blocked"}]
+    assert srv.app.item_view(item)["options"] == [] and srv.app.tampered(item) is False
+
+
 def test_reply_option_with_note(srv):
     with srv.db() as conn:
         _decision(conn)
