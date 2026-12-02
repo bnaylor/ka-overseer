@@ -89,6 +89,10 @@ button.small{font-size:12px;padding:2px 8px}
 .option .olabel{flex:none;font-family:var(--mono);font-weight:700}
 .option .otext{flex:1 1 auto}
 .option.rec{border-color:var(--good);box-shadow:inset 3px 0 0 var(--good)}
+.option .sel{display:none}
+.option.selected{border-color:var(--ink);background:var(--tint);box-shadow:inset 4px 0 0 var(--ink);outline:1px solid var(--ink)}
+.option.selected .sel{display:inline-block;background:var(--ink);color:var(--surface)}
+button.armed{background:var(--critical);border-color:var(--critical);color:#fff}
 .why{margin:4px 0;color:var(--ink2);max-width:76ch}
 
 .reply{margin-top:12px}

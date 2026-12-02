@@ -198,16 +198,44 @@ const findText = (root, sel, text) => root.querySelectorAll(sel).find((n) => n.t
   assert.strictEqual(ta2.value, "my draft");
   assert.ok(!li2.children[1].hidden && li2.classList.contains("expanded"));
 
-  // an option click sends the label with the typed note, CSRF header on
+  // an option click only selects (one at a time, visibly); Send choice sends the selected label + note
   srv.replyStatus = 200; srv.replyBody = {reply_id: 2};
+  const sendChoice = findText(li2, "button", "Send choice");
+  assert.ok(sendChoice.disabled, "Send choice is disabled until an option is selected");
+  const nPosts = srv.posts.length;
+  findText(li2, "button", "Do A").click();
   findText(li2, "button", "Do B").click();
   await flush();
+  assert.strictEqual(srv.posts.length, nPosts, "selecting an option must not send");
+  assert.ok(findText(li2, "button", "Do B").classList.contains("selected"));
+  assert.ok(!findText(li2, "button", "Do A").classList.contains("selected"));
+  assert.ok(!sendChoice.disabled);
+  sendChoice.click();
+  await flush();
+  assert.strictEqual(srv.posts.length, nPosts + 1);
   const opt = srv.posts.pop();
   assert.strictEqual(opt.path, "/api/items/I-2/reply");
   assert.strictEqual(opt.headers["X-CSRF"], "tok");
   assert.deepStrictEqual(opt.body, {kind: "option", option: "B", text: "my draft"});
   assert.strictEqual(ta2.value, "", "sent text is cleared on success");
+  assert.ok(!findText(li2, "button", "Do B").classList.contains("selected") && sendChoice.disabled);
   ta2.value = "second thoughts";
+
+  // Veto needs a second, visible confirm click
+  const li1 = row("I-1");
+  const vetoBtn = findText(li1, "button", "Veto");
+  const before = srv.posts.length;
+  vetoBtn.click();
+  await flush();
+  assert.strictEqual(srv.posts.length, before, "first Veto click must not send");
+  assert.ok(vetoBtn.classList.contains("armed") && vetoBtn.textContent === "Click again to veto");
+  vetoBtn.click();
+  await flush();
+  assert.strictEqual(srv.posts.length, before + 1);
+  const veto = srv.posts.pop();
+  assert.strictEqual(veto.path, "/api/items/I-1/reply");
+  assert.deepStrictEqual(veto.body, {kind: "veto"});
+  assert.strictEqual(veto.headers["X-CSRF"], "tok");
 
   // I-2 answered while open: muted in place, not moved; collapse moves it to Answered
   const i2a = Object.assign({}, i2, {status: "answered"});

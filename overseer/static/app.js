@@ -482,7 +482,7 @@
     return r.ta.value.trim() ? r.ta.value : undefined;
   }
 
-  async function sendReply(r, body, err, done) {
+  async function sendReply(r, body, err, done, onSent) {
     showErr(err, "");
     if (body.kind === "text" && !(body.text || "").trim()) {
       showErr(err, "Type a reply first.");
@@ -494,6 +494,7 @@
     try {
       await api("POST", "/api/items/" + enc(r.id) + "/reply", body);
       if (r.ta.value === sent) r.ta.value = ""; // only on success, and only if nothing more was typed since
+      if (onSent) onSent();
       toast(done + "; the Overseer will be woken", "good");
       r.stale = true;
       refresh();
@@ -505,22 +506,62 @@
     }
   }
 
+  // A button that needs a second click within a few seconds: the first only arms it, visibly.
+  function confirmButton(label, armedLabel, cls, act) {
+    let timer = null;
+    const disarm = () => {
+      clearTimeout(timer);
+      b.classList.remove("armed");
+      b.textContent = label;
+    };
+    const b = button(label, cls, () => {
+      if (!b.classList.contains("armed")) {
+        b.classList.add("armed");
+        b.textContent = armedLabel;
+        timer = setTimeout(disarm, 6000);
+        return;
+      }
+      disarm();
+      act();
+    });
+    return b;
+  }
+
+  // Options are selected first (one at a time), then sent with Send choice: the Overseer may act on an
+  // answer at once, so a misclick must not send.
   function buildOptions(r) {
     const d = r.data, err = errEl();
-    const box = el("div", {class: "options"}, el("h4", null, "Choose"));
+    const box = el("div", {class: "options"}, el("h4", null, "Choose one, then send"));
+    const buttons = [];
+    r.selected = null;
+    const select = (label) => {
+      r.selected = r.selected === label ? null : label;
+      for (const [b, l] of buttons) {
+        b.classList.toggle("selected", l === r.selected);
+        b.setAttribute("aria-pressed", String(l === r.selected));
+      }
+      updateControls(r);
+    };
     for (const o of d.options) {
       const rec = d.recommended != null && o.label === d.recommended;
-      const b = el("button", {type: "button", class: "option" + (rec ? " rec" : "")},
+      const b = el("button", {type: "button", class: "option" + (rec ? " rec" : ""), "aria-pressed": "false"},
         el("span", {class: "olabel"}, String(o.label)), el("span", {class: "otext"}, String(o.text)),
-        rec ? el("span", {class: "badge good"}, "recommended") : null);
-      b.addEventListener("click", () =>
-        sendReply(r, {kind: "option", option: o.label, text: noteOf(r)}, err, "Chose " + o.label));
+        rec ? el("span", {class: "badge good"}, "recommended") : null,
+        el("span", {class: "badge sel"}, "✓ selected"));
+      b.addEventListener("click", () => select(o.label));
+      buttons.push([b, o.label]);
       box.append(control(r, b, () => !r.data.tampered));
     }
     if (d.recommended && d.recommended_why) {
       box.append(el("p", {class: "why"}, el("strong", null, "Why " + d.recommended + ": "), String(d.recommended_why)));
     }
-    box.append(err);
+    const send = button("Send choice", "primary", () => {
+      const label = r.selected;
+      sendReply(r, {kind: "option", option: label, text: noteOf(r)}, err, "Chose " + label,
+        () => { if (r.selected === label) select(label); });
+    });
+    box.append(el("div", {class: "actions"}, control(r, send, () => r.selected != null && !r.data.tampered),
+      el("span", {class: "hint"}, "the note box below goes with it"), err));
     return box;
   }
 
@@ -535,11 +576,15 @@
       }
     });
     const actions = el("div", {class: "actions"});
+    // Ack and Veto act at once on the Overseer's side, so each needs a second, visible confirm click
+    const ack = () => confirmButton("Ack", "Click again to ack", null,
+      () => sendReply(r, {kind: "ack", text: noteOf(r)}, err, "Acked"));
     if (type === "veto") {
-      actions.append(control(r, button("Ack", null, () => sendReply(r, {kind: "ack", text: noteOf(r)}, err, "Acked"))));
-      actions.append(control(r, button("Veto", "danger", () => sendReply(r, {kind: "veto", text: noteOf(r)}, err, "Vetoed"))));
+      actions.append(control(r, ack()));
+      actions.append(control(r, confirmButton("Veto", "Click again to veto", "danger",
+        () => sendReply(r, {kind: "veto", text: noteOf(r)}, err, "Vetoed"))));
     } else if (type === "notice") {
-      actions.append(control(r, button("Ack", null, () => sendReply(r, {kind: "ack", text: noteOf(r)}, err, "Acked"))));
+      actions.append(control(r, ack()));
     }
     actions.append(control(r, send), el("span", {class: "hint"}, "⌘/Ctrl+Enter sends"), err);
     return el("div", {class: "reply"}, r.ta, actions);
