@@ -262,6 +262,15 @@ const findText = (root, sel, text) => root.querySelectorAll(sel).find((n) => n.t
   const liBare = row("A:x");
   head(liBare).click();
   await flush();
+  // a reply to a bare item carries the `since` of the version the row shows
+  srv.replyStatus = 200;
+  srv.replyBody = {reply_id: 9};
+  liBare.querySelector("textarea").value = "noted";
+  findText(liBare, "button", "Send reply").click();
+  await flush();
+  const bareReply = srv.posts.pop();
+  assert.strictEqual(bareReply.path, "/api/items/A%3Ax/reply");
+  assert.deepStrictEqual(bareReply.body, {kind: "text", text: "noted", since: "2026-12-02T09:00:00Z"});
   liBare.querySelector("textarea").value = "half typed";
   const i4 = item("I-4", {type: "notice", status: "answered", attention_id: "x", summary: "bare one", created: "2026-12-02T11:00:00Z"});
   srv.details["I-4"] = i4;

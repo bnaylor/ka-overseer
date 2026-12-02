@@ -431,7 +431,8 @@ def test_materialized_item_keeps_snapshot_of_bare(srv, monkeypatch):
         conn.commit()
         return n
     monkeypatch.setattr(inbox, "create_item", racing_create)
-    status, _, body = srv.request("POST", "/api/items/A:" + LGTM_ATT["id"] + "/reply", {"kind": "ack"}, headers=h)
+    status, _, body = srv.request("POST", "/api/items/A:" + LGTM_ATT["id"] + "/reply",
+                                      {"kind": "ack", "since": LGTM_ATT["since"]}, headers=h)
     assert status == 200, body
     with srv.db() as conn:
         n = inbox.list_items(conn)[0]["id"]

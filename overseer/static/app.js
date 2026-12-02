@@ -420,9 +420,9 @@
     if (d.body_html) {
       body.innerHTML = d.body_html; // server-rendered, escape-first markdown: the only HTML this page inserts
     } else {
-      body.append(el("p", {class: "muted"}, d.bare
-        ? "Raised automatically from state.json; there are no details beyond the summary."
-        : "No details."));
+      body.append(el("p", {class: "muted"}, !d.bare ? "No details."
+        : type === "lgtm" ? "Raised automatically from state.json; the PR's facts are below."
+        : "Raised automatically from state.json; there are no details beyond the summary."));
     }
 
     r.body.append(p.tampered, p.closed, meta, body);
@@ -489,6 +489,9 @@
       return;
     }
     const sent = r.ta.value;
+    // a bare item's reply is bound to the version the row shows (the header's summary is its question);
+    // the server refuses it if the session has asked something new since
+    if (String(r.id).startsWith("A:")) body = {...body, since: r.item.since};
     r.busy = true;
     updateControls(r);
     try {

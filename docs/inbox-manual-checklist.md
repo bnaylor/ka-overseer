@@ -1,28 +1,46 @@
 # Inbox: manual browser checklist
 
-Run once on the VM before relying on the inbox. The page was built and tested in a sandbox with no
-browser and no TCP bind, so these steps have never been run.
+Run on the VM after changes to the page or server. The automated tests drive the page through a fake
+browser and the server over a Unix socket; only this checks a real browser over TCP.
 
-Setup, in a scratch dir. Heredocs, not `echo`: zsh's `echo` turns the `\n` inside the JSON into a raw
-newline, which is invalid JSON. Set `PR` to a real PR number for the lgtm item.
+Before you start:
+- `overseer/config.json` must name your repo (`"repo": "owner/name"`), or step 9 can't fetch the PR.
+  Config is read at server start.
+- Copy long lines from this file (or a reply's code block with `/copy`), not from the terminal: copying
+  soft-wrapped terminal text can add a space at the wrap point, which silently changes a JSON key.
+- Use heredocs, not `echo`: zsh's `echo` turns the `\n` in a JSON string into a raw newline.
+
+Setup, in a scratch dir. Set `PR` to a real open PR in your repo:
 ```
-D=$(mktemp -d); PR=1234; NOW=$(date -u +%FT%TZ)
+D=$(mktemp -d); PR=1234
 python3 overseer/server.py --dir "$D" set-password
 python3 overseer/ovsr.py --dir "$D" ask <<'EOF'
-{"type":"decision","summary":"Keep the feature switch?","session":"worker-1","pr":12,"body":"## Background\nIt is on. <img src=x onerror=alert(1)>","options":[{"label":"A","text":"Keep it"},{"label":"B","text":"Drop it"}],"recommended":"A","recommended_why":"less churn"}
+{"type": "decision", "summary": "Keep the feature switch?",
+ "session": "worker-1", "pr": 12,
+ "body": "## Background\nIt is on. <img src=x onerror=alert(1)>",
+ "options": [{"label": "A", "text": "Keep it"},
+             {"label": "B", "text": "Drop it"}],
+ "recommended": "A", "recommended_why": "less churn"}
 EOF
 python3 overseer/ovsr.py --dir "$D" ask <<'EOF'
-{"type":"veto","summary":"Merging the relay change at 5pm","session":"worker-2","body":"## Background\nGoes ahead unless vetoed.","expires":"2026-12-31T17:00:00Z"}
+{"type": "veto", "summary": "Merging the relay change at 5pm",
+ "session": "worker-2",
+ "body": "## Background\nGoes ahead unless vetoed.",
+ "expires": "2026-12-31T17:00:00Z"}
 EOF
 python3 overseer/ovsr.py --dir "$D" ask <<'EOF'
-{"type":"command","summary":"Say hello","body":"## Background\nA test command.","commands":[{"cmd":"echo hello","expect":"hello","why_human":"test"}]}
+{"type": "command", "summary": "Say hello",
+ "body": "## Background\nA test command.",
+ "commands": [{"cmd": "echo hello", "expect": "hello",
+               "why_human": "test"}]}
 EOF
-cat > "$D/state.json" <<EOF
-{"updated":"$NOW","overseer":{"session":"overseer","tick":1,"next_wake":null},"attention":[{"id":"rm:lgtm-wanted:$PR","kind":"lgtm-wanted","session":"rm","pr":$PR,"what":"lgtm wanted","since":"$NOW"}]}
-EOF
+python3 overseer/ovsr.py --dir "$D" attention rm lgtm-wanted $PR "lgtm wanted"
+python3 overseer/ovsr.py --dir "$D" inbox
 python3 overseer/server.py --dir "$D" serve
 ```
-Each `ask` prints `I-1`, `I-2`, `I-3`; an `invalid JSON` line means the item was not created.
+The `ask`s print `I-1`, `I-2`, `I-3` (an `invalid JSON` line means that item wasn't created), and
+`inbox` lists those three plus `A:rm:lgtm-wanted:<PR>  lgtm`. If the lgtm line says `notice`, the
+`kind` was mistyped.
 
 Open http://localhost:8787 through the tunnel (`gcloud compute ssh <vm> -- -L 8787:localhost:8787`), then check:
 
