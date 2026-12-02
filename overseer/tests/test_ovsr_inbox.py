@@ -54,6 +54,49 @@ def test_inbox_lists_and_shows(tmp_path, monkeypatch, capsys):
     assert any("(recommended)" in l and l.lstrip().startswith("A") for l in out.splitlines())
 
 
+CMD_ASK = {"type": "command", "summary": "Say hello", "body": "## Background\nA test command.",
+           "commands": [{"cmd": "echo hello", "expect": "hello", "why_human": "test"}]}
+
+
+def test_inbox_item_shows_run_and_option_details(tmp_path, monkeypatch, capsys):
+    """`replies` hands each record over once; `inbox <id>` is where the human looks afterwards."""
+    d = setup(tmp_path, monkeypatch)
+    c = conn_for(d)
+    inbox.create_item(c, CMD_ASK, "2026-01-01T00:00:00Z")
+    tail = "".join(f"line {n}\n" for n in range(1, 21))
+    inbox.add_reply(c, 1, "run", "2026-01-01T00:01:00Z",
+                    run={"step": 1, "cmd": "echo hello", "exit_code": 0, "timed_out": False,
+                         "tail": tail, "note": "looks fine"})
+    inbox.create_item(c, ASK, "2026-01-01T00:00:00Z")
+    inbox.add_reply(c, 2, "option", "2026-01-01T00:02:00Z", option="A", text="Land first PR first")
+    capsys.readouterr()
+
+    assert run(d, ["inbox", "I-1"], monkeypatch) == 0
+    out = capsys.readouterr().out
+    assert "step 1: echo hello" in out
+    assert "exit 0" in out
+    assert "note: looks fine" in out
+    assert "line 20" in out and "line 1\n" not in out      # the last lines, not the whole tail
+
+    assert run(d, ["inbox", "I-2"], monkeypatch) == 0
+    out = capsys.readouterr().out
+    assert "option  A: Land first PR first" in out
+
+
+def test_inbox_item_shows_timed_out_run(tmp_path, monkeypatch, capsys):
+    d = setup(tmp_path, monkeypatch)
+    c = conn_for(d)
+    inbox.create_item(c, CMD_ASK, "2026-01-01T00:00:00Z")
+    inbox.add_reply(c, 1, "run", "2026-01-01T00:01:00Z",
+                    run={"step": 1, "cmd": "sleep 9999", "exit_code": -1, "timed_out": True,
+                         "tail": "", "note": None})
+    capsys.readouterr()
+    assert run(d, ["inbox", "I-1"], monkeypatch) == 0
+    out = capsys.readouterr().out
+    assert "step 1: sleep 9999" in out and "timed out" in out
+    assert "note:" not in out
+
+
 def _two_replies(d):
     c = conn_for(d)
     inbox.create_item(c, ASK, "2026-01-01T00:00:00Z")

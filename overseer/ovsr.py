@@ -476,11 +476,32 @@ def _item_text(i):
     if i["replies"]:
         out += ["", "Replies:"]
         for r in i["replies"]:
-            what = r.get("option") or r.get("text") or ""
-            out.append(f"  {r['ts']}  {r['kind']}  {what}".rstrip())
+            out += _reply_lines(r)
     if i.get("closed_reason"):
         out += ["", f"closed: {i['closed_reason']}"]
     return "\n".join(out)
+
+
+RUN_TAIL_LINES = 10    # `replies` hands the full record over once; this view keeps the gist
+
+
+def _reply_lines(r):
+    """One reply as `inbox <id>` shows it: option label with the text the human saw, a run's step,
+    command, result and last output lines, else the reply text."""
+    head = f"  {r['ts']}  {r['kind']}"
+    run = r.get("run") if isinstance(r.get("run"), dict) else None
+    if run:
+        result = "timed out" if run.get("timed_out") else f"exit {run.get('exit_code')}"
+        lines = [f"{head}  step {run.get('step')}: {run.get('cmd')}  ({result})"]
+        if run.get("note"):
+            lines.append(f"      note: {run['note']}")
+        tail = (run.get("tail") or "").rstrip("\n").splitlines()[-RUN_TAIL_LINES:]
+        lines += [f"      | {t}" for t in tail]
+        return lines
+    text = r.get("text") or ""
+    what = f"{r['option']}: {text}" if r.get("option") and text else (r.get("option") or text)
+    first, *rest = what.splitlines() or [""]
+    return [f"{head}  {first}".rstrip()] + [f"      {t}" for t in rest]
 
 
 def cmd_inbox(p, a):
