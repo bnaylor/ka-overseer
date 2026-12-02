@@ -3,10 +3,13 @@ import argparse
 import json
 import re
 import sys
+import urllib.error
+import urllib.request
 from pathlib import Path
 
 import drift as D
 import gh_snapshot as G
+import inbox as I
 import render as V
 import signals as X
 import state as S
@@ -38,6 +41,7 @@ class Paths:
         self.dir = Path(d)
         self.dir.mkdir(parents=True, exist_ok=True)
         self.state = self.dir / "state.json"
+        self.inbox = self.dir / "inbox.db"
         # The two append-only logs live in logs/.  Claude Code shows the human a diff whenever a file
         # the session has Read changes on disk; keeping these out of the files a session opens keeps
         # that console quiet.  Only ovsr.py writes them; query them through Bash, not Read.
@@ -119,6 +123,11 @@ def _notify_new(state):
 def _finish(p, state):
     _notify_new(state)
     S.save_state(state, p.state)
+    conn = I.connect(p.inbox)
+    try:
+        I.sync(conn, {i["id"] for i in state["attention"]}, S.now_iso())
+    finally:
+        conn.close()
     _render(p, state)
 
 
@@ -370,6 +379,133 @@ def cmd_rebuild(p, a):
     return 0
 
 
+def verify_remote(reply, sig, port):
+    """Ask the inbox server whether it signed this reply. None means the server could not be reached."""
+    req = urllib.request.Request(f"http://127.0.0.1:{port}/internal/verify",
+                                 data=json.dumps({"reply": reply, "sig": sig}).encode(),
+                                 headers={"Content-Type": "application/json"}, method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=2) as resp:
+            return bool(json.load(resp).get("valid"))
+    except (OSError, ValueError):  # URLError and timeouts are OSErrors
+        return None
+
+
+def cmd_ask(p, a):
+    try:
+        rec = json.loads(sys.stdin.read())
+        if not isinstance(rec, dict):
+            raise ValueError("expected one JSON object")
+    except ValueError as e:
+        print(f"invalid JSON: {e}", file=sys.stderr)
+        return 2
+    errs = I.validate_ask(rec)
+    if errs:
+        for e in errs:
+            print(e, file=sys.stderr)
+        return 2
+    conn = I.connect(p.inbox)
+    try:
+        n = I.create_item(conn, rec, S.now_iso())
+    finally:
+        conn.close()
+    print(I.display_id(n))
+    return 0
+
+
+def _item_line(i):
+    ident = i["id"] if i.get("bare") else I.display_id(i["id"])
+    who = " ".join(x for x in (i.get("session"), f"#{i['pr']}" if i.get("pr") else None) if x)
+    tail = "  [answered]" if i.get("status") == "answered" else ""
+    return f"{ident}  {i['type']}  {who}  {i['summary']}{tail}"
+
+
+def _item_text(i):
+    out = [f"{I.display_id(i['id'])}  {i['type']}  [{i['status']}]  {i['summary']}"]
+    if i.get("session"):
+        out.append(f"session: {i['session']}")
+    if i.get("pr"):
+        out.append(f"PR: #{i['pr']}")
+    if i.get("body"):
+        out += ["", i["body"].rstrip()]
+    if i["options"]:
+        out += ["", "Options:"]
+        for o in i["options"]:
+            mark = "  (recommended)" if o["label"] == i.get("recommended") else ""
+            out.append(f"  {o['label']}  {o['text']}{mark}")
+        if i.get("recommended_why"):
+            out.append(f"  why {i['recommended']}: {i['recommended_why']}")
+    if i["commands"]:
+        out += ["", "Commands:"]
+        for n, c in enumerate(i["commands"], 1):
+            out.append(f"  {n}. {c['cmd']}")
+            if c.get("expect"):
+                out.append(f"     expect: {c['expect']}")
+            out.append(f"     why: {c['why_human']}")
+    if i["replies"]:
+        out += ["", "Replies:"]
+        for r in i["replies"]:
+            what = r.get("option") or r.get("text") or ""
+            out.append(f"  {r['ts']}  {r['kind']}  {what}".rstrip())
+    if i.get("closed_reason"):
+        out += ["", f"closed: {i['closed_reason']}"]
+    return "\n".join(out)
+
+
+def cmd_inbox(p, a):
+    conn = I.connect(p.inbox)
+    try:
+        if a.id:
+            n = I.parse_id(a.id)
+            item = I.get_item(conn, n) if n is not None else None
+            if item is None:
+                print(f"no such item: {a.id}", file=sys.stderr)
+                return 1
+            print(_item_text(item))
+            return 0
+        items = I.merge_attention(I.list_items(conn), _load(p)["attention"])
+    finally:
+        conn.close()
+    for i in items:
+        print(_item_line(i))
+    return 0
+
+
+_REPLY_ROW_KEYS = ("id", "item_id", "ts", "kind", "option", "text", "run")
+
+
+def cmd_replies(p, a):
+    conn = I.connect(p.inbox)
+    verified, unverified = [], []
+    try:
+        rows = I.unconsumed(conn)
+        for r in rows:
+            ok = verify_remote({k: r[k] for k in _REPLY_ROW_KEYS}, r["sig"], CFG["inbox_port"])
+            entry = {"item": I.display_id(r["item_id"]), "summary": r["summary"], "session": r["session"],
+                     "pr": r["pr"], "kind": r["kind"], "option": r["option"], "text": r["text"],
+                     "run": r["run"], "ts": r["ts"]}
+            if ok:
+                verified.append(entry)
+            else:
+                entry["why"] = "bad signature" if ok is False else "server not running"
+                unverified.append(entry)
+        I.mark_consumed(conn, [r["id"] for r in rows])
+    finally:
+        conn.close()
+    print(json.dumps({"verified": verified, "unverified": unverified}))
+    return 0
+
+
+def cmd_close(p, a):
+    n = I.parse_id(a.id)
+    conn = I.connect(p.inbox)
+    try:
+        ok = n is not None and I.close_item(conn, n, a.reason, S.now_iso())
+    finally:
+        conn.close()
+    return 0 if ok else 1
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="ovsr")
     ap.add_argument("--dir", default=str(Path(__file__).parent))
@@ -388,9 +524,15 @@ def main(argv=None):
     s = sub.add_parser("intro"); s.add_argument("session"); s.set_defaults(fn=cmd_intro)
     s = sub.add_parser("rebuild"); s.set_defaults(fn=cmd_rebuild)
     s = sub.add_parser("drift"); s.add_argument("pr", type=int); s.set_defaults(fn=cmd_drift)
+    s = sub.add_parser("ask"); s.set_defaults(fn=cmd_ask)
+    s = sub.add_parser("inbox"); s.add_argument("id", nargs="?"); s.set_defaults(fn=cmd_inbox)
+    s = sub.add_parser("replies"); s.set_defaults(fn=cmd_replies)
+    s = sub.add_parser("close"); s.add_argument("id"); s.add_argument("reason"); s.set_defaults(fn=cmd_close)
     a = ap.parse_args(argv)
     p = Paths(a.dir)
     if a.fn in (cmd_tick, cmd_decision):     # tick locks only around its writes; decision never touches state
+        return a.fn(p, a)
+    if a.fn is cmd_inbox:                    # read-only
         return a.fn(p, a)
     with S.locked(p.state):
         return a.fn(p, a)
