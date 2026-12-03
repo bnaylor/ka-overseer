@@ -121,6 +121,10 @@ class App:
         self.ratelimit = auth.RateLimit()
         self.snapshots = {}
         self._made = set()  # items this process materialized from attention; only these take A: replies
+        self._vouched = set()  # reply ids /internal/verify has confirmed; each is confirmed once
+        # (pr, head) -> Claude summary. In memory only: a summary written into inbox.db by anyone else
+        # must never be shown as the model's. A restart regenerates on the next view.
+        self._summaries = {}
         self.waker = Waker(cfg["inbox_wake_confirm_s"])
         self._wake_req = False  # a reply wants a wake; handed to the Waker by wake_tick (set under _lock)
         self._wake_status = self.waker.status()  # copy for listing(), refreshed after each delivery
@@ -356,12 +360,20 @@ class App:
         return rec
 
     def verify(self, reply, sig):
+        """True once per reply: a reply whose consumed flag was reset in the db is not vouched for again."""
         if not isinstance(reply, dict) or not isinstance(sig, str):
             return False
         try:
-            return inbox.verify(self.key, reply, sig)
+            ok = inbox.verify(self.key, reply, sig)
         except (TypeError, ValueError):
             return False
+        if not ok:
+            return False
+        with self._lock:
+            if reply.get("id") in self._vouched:
+                return False
+            self._vouched.add(reply.get("id"))
+        return True
 
     # -- command runs
 
@@ -519,13 +531,13 @@ class App:
         pr = self._lgtm_pr(item_ref)
         raw, f, since, _, _ = self._lgtm_facts(pr)
         with self._lock:
-            got = inbox.cache_get(self._conn, pr, f["head"])
+            got = self._summaries.get((pr, f["head"]))
         if got is not None:
             return got
         summary = lgtm.summarize(raw, since, self.cfg["lgtm_model"])
         if not summary.startswith(CLAUDE_FAILED):  # a failure is retried next time, never cached
             with self._lock:
-                inbox.cache_put(self._conn, pr, f["head"], summary, self._iso())
+                self._summaries[(pr, f["head"])] = summary
         return summary
 
     def approve(self, item_ref, confirm, head, shown_since=None):
@@ -766,6 +778,10 @@ class _Handler(BaseHTTPRequestHandler):
 
     @route("POST", "/api/login")
     def api_login(self):
+        # login has no CSRF token, and a cross-site form POST to localhost passes the Host check; it can't
+        # send JSON without a CORS preflight (never answered), so a page the human visits can't trip the lockout
+        if not (self.headers.get("Content-Type") or "").split(";")[0].strip().lower() == "application/json":
+            return self._json(415, {"error": "send the password as JSON"})
         try:
             got = self.app.login(self._body().get("password"))
         except PermissionError:

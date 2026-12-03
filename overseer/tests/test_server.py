@@ -241,6 +241,29 @@ def test_reply_signs_and_verifies(srv):
     assert srv.app._wake_req is True
 
 
+def test_verify_vouches_for_a_reply_once(srv):
+    """A reply whose consumed flag someone reset is not relayed again as verified."""
+    with srv.db() as conn:
+        _decision(conn)
+    h = srv.login()
+    srv.request("POST", "/api/items/I-1/reply", {"kind": "option", "option": "A"}, headers=h)
+    with srv.db() as conn:
+        row = inbox.unconsumed(conn)[0]
+    reply = {k: row[k] for k in ("id", "item_id", "ts", "kind", "option", "text", "run", "context")}
+    assert srv.request("POST", "/internal/verify", {"reply": reply, "sig": row["sig"]})[2] == {"valid": True}
+    assert srv.request("POST", "/internal/verify", {"reply": reply, "sig": row["sig"]})[2] == {"valid": False}
+
+
+def test_login_needs_json_content_type(srv):
+    """A cross-site form can't send JSON without a preflight the server never answers, so it must not
+    reach the password check, nor count toward the lockout."""
+    for _ in range(6):
+        status, _, body = srv.request("POST", "/api/login", {"password": "nope"},
+                                      headers={"Content-Type": "application/x-www-form-urlencoded"})
+        assert status == 415, body
+    assert srv.login()          # not locked out by those
+
+
 def test_reply_option_carries_option_text(srv):
     """S2: the signed reply holds the option text the human chose, so a later edit of the row can't change it."""
     with srv.db() as conn:
@@ -306,7 +329,7 @@ def test_reply_bound_to_item_as_shown(srv, monkeypatch, capsys):
         conn.commit()
         row = inbox.unconsumed(conn)[0]
     reply = {k: row[k] for k in ("id", "item_id", "ts", "kind", "option", "text", "run", "context")}
-    assert srv.request("POST", "/internal/verify", {"reply": reply, "sig": row["sig"]})[2] == {"valid": True}
+    # (a genuine reply is vouched for once; `replies` below does that, so it isn't checked directly here)
     forged = {**reply, "context": {**reply["context"], "session": "worker-evil"}}
     assert srv.request("POST", "/internal/verify", {"reply": forged, "sig": row["sig"]})[2] == {"valid": False}
 
@@ -333,7 +356,7 @@ def test_context_edited_in_db_is_unverified(srv, monkeypatch, capsys):
     monkeypatch.setattr(ovsr, "verify_remote", lambda reply, sig, port: srv.app.verify(reply, sig))
     assert ovsr.main(["--dir", str(srv.app.dir), "replies"]) == 0
     out = json.loads(capsys.readouterr().out)
-    assert out["verified"] == [] and out["unverified"][0]["why"].startswith("not signed by the running server")
+    assert out["verified"] == [] and out["unverified"][0]["why"].startswith("not vouched for by the running server")
 
 
 def test_planted_attention_item_does_not_capture_bare_reply(srv):
