@@ -1,3 +1,5 @@
+import json
+
 import pytest
 
 import inbox
@@ -80,6 +82,18 @@ def test_sign_verify_roundtrip_and_tamper(conn):
     inbox.set_sig(conn, r["id"], sig)
     row = inbox.unconsumed(conn)[0]
     assert row["sig"] == sig and inbox.verify(key, row, row["sig"])  # sqlite row signs like the in-memory one
+
+
+def test_reencoded_context_does_not_verify(conn):
+    """A context rewritten in the db as a JSON string wrapping the signed JSON must not verify: the
+    signature covers the values exactly as `replies` will use them, never a string decoded once more."""
+    inbox.create_item(conn, ask(), NOW)
+    ctx = {"type": "decision", "session": "planner", "pr": 1, "summary": "s", "attention_id": None}
+    key = b"k" * 32
+    r = inbox.add_reply(conn, 1, "text", NOW, text="go", run={"step": 1}, key=key, context=ctx)
+    assert inbox.verify(key, r, r["sig"])
+    assert not inbox.verify(key, dict(r, context=json.dumps(ctx)), r["sig"])
+    assert not inbox.verify(key, dict(r, run=json.dumps({"step": 1})), r["sig"])
 
 
 def test_add_reply_with_key_signs_in_the_insert(conn, tmp_path):
