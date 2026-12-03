@@ -344,12 +344,14 @@ def test_planted_attention_item_does_not_capture_bare_reply(srv):
                                  "pr": 3348, "attention_id": LGTM_ATT["id"]},
                           "2026-12-02T10:00:00Z", validate=False, source="attention")
     h = srv.login()
-    status, _, body = srv.request("POST", "/api/items/A:rm:lgtm-wanted:3348/reply", {"kind": "ack"}, headers=h)
-    assert status == 200
+    # the planted row links the attention id, so the listing shows it instead of the bare item: the bare
+    # version was never served, and a reply to it is refused rather than routed to the planted row
+    srv.request("GET", "/api/items", headers=h)
+    status, _, body = srv.request("POST", "/api/items/A:rm:lgtm-wanted:3348/reply", {"kind": "ack", "since": LGTM_ATT["since"]}, headers=h)
+    assert status == 409 and body == {"error": "item changed since shown"}
     with srv.db() as conn:
         assert inbox.get_item(conn, 1)["replies"] == []
-        made = inbox.get_item(conn, 2)
-        assert made["session"] == "rm" and made["replies"][0]["context"]["session"] == "rm"
+        assert len(inbox.list_items(conn)) == 1
 
 
 def test_bare_reply_refused_when_attention_changed_since_shown(srv):
@@ -361,7 +363,7 @@ def test_bare_reply_refused_when_attention_changed_since_shown(srv):
     view = srv.request("GET", "/api/items", headers=h)[2]["items"][0]
     assert (view["session"], view["pr"], view["summary"]) == ("rm", 3348, "lgtm wanted on #3348")
     assert view["tampered"] is True
-    status, _, body = srv.request("POST", "/api/items/A:rm:lgtm-wanted:3348/reply", {"kind": "ack"}, headers=h)
+    status, _, body = srv.request("POST", "/api/items/A:rm:lgtm-wanted:3348/reply", {"kind": "ack", "since": LGTM_ATT["since"]}, headers=h)
     assert status == 409 and body == {"error": "item changed since shown"}
     with srv.db() as conn:
         assert inbox.list_items(conn) == []
@@ -373,7 +375,7 @@ def test_bare_reply_refused_when_attention_gone_since_shown(srv):
     srv.request("GET", "/api/items/A:rm:lgtm-wanted:3348", headers=h)
     _write_state(srv.app, [])
     status, _, body = srv.request("POST", "/api/items/A:rm:lgtm-wanted:3348/reply",
-                                  {"kind": "text", "text": "ok"}, headers=h)
+                                  {"kind": "text", "text": "ok", "since": LGTM_ATT["since"]}, headers=h)
     assert status == 409 and body == {"error": "item changed since shown"}
 
 
@@ -381,13 +383,77 @@ def test_bare_reply_materializes_from_snapshot(srv):
     _write_state(srv.app, [LGTM_ATT])
     h = srv.login()
     srv.request("GET", "/api/items", headers=h)
-    _write_state(srv.app, [{**LGTM_ATT, "since": "2026-12-02T09:30:00Z"}])  # an unshown field may change
-    assert srv.request("POST", "/api/items/A:rm:lgtm-wanted:3348/reply", {"kind": "ack"}, headers=h)[0] == 200
+    _write_state(srv.app, [{**LGTM_ATT, "notified": True}])  # a field the human isn't shown may change
+    assert srv.request("POST", "/api/items/A:rm:lgtm-wanted:3348/reply",
+                       {"kind": "ack", "since": LGTM_ATT["since"]}, headers=h)[0] == 200
     with srv.db() as conn:
         made = inbox.get_item(conn, 1)
     assert (made["session"], made["pr"], made["summary"]) == ("rm", 3348, "lgtm wanted on #3348")
     assert made["replies"][0]["context"] == {"type": "lgtm", "session": "rm", "pr": 3348,
                                              "summary": "lgtm wanted on #3348", "attention_id": LGTM_ATT["id"]}
+
+
+WAIT_Q1 = {"id": "worker-3:waiting-human:-", "kind": "waiting-human", "session": "worker-3", "pr": None,
+           "what": "Keep the old flag name?", "since": "2026-12-02T09:00:00Z"}
+WAIT_Q2 = {**WAIT_Q1, "what": "Rename it to --strict?", "since": "2026-12-02T09:40:00Z"}
+WAIT_REF = "/api/items/A:worker-3:waiting-human:-"
+
+
+def test_bare_item_new_question_is_a_fresh_sighting(srv):
+    """A session asking again keeps its waiting-human id but gets a new `since`: show the new question,
+    not the first one pinned as "changed since shown"."""
+    _write_state(srv.app, [WAIT_Q1])
+    h = srv.login()
+    assert srv.request("GET", "/api/items", headers=h)[2]["items"][0]["summary"] == "Keep the old flag name?"
+    _write_state(srv.app, [WAIT_Q2])
+    view = srv.request("GET", "/api/items", headers=h)[2]["items"][0]
+    assert (view["summary"], view["since"], view["tampered"]) == ("Rename it to --strict?", WAIT_Q2["since"], False)
+    status, _, body = srv.request("POST", WAIT_REF + "/reply",
+                                  {"kind": "text", "text": "yes", "since": WAIT_Q2["since"]}, headers=h)
+    assert status == 200, body
+    with srv.db() as conn:
+        assert inbox.unconsumed(conn)[0]["context"]["summary"] == "Rename it to --strict?"
+
+
+def test_bare_reply_to_an_older_question_409(srv):
+    """The human answered the question they saw; if the session has asked a new one since, refuse."""
+    _write_state(srv.app, [WAIT_Q1])
+    h = srv.login()
+    srv.request("GET", "/api/items", headers=h)
+    _write_state(srv.app, [WAIT_Q2])
+    status, _, body = srv.request("POST", WAIT_REF + "/reply",
+                                  {"kind": "text", "text": "keep it", "since": WAIT_Q1["since"]}, headers=h)
+    assert status == 409 and body == {"error": "item changed since shown"}
+    with srv.db() as conn:
+        assert inbox.list_items(conn) == []
+
+
+def test_bare_reply_needs_since_400(srv):
+    _write_state(srv.app, [WAIT_Q1])
+    h = srv.login()
+    status, _, body = srv.request("POST", WAIT_REF + "/reply", {"kind": "text", "text": "yes"}, headers=h)
+    assert status == 400 and "since" in body["error"]
+
+
+def test_bare_reply_to_a_version_never_served_409(srv):
+    """A reply can only be bound to a version the server actually showed."""
+    _write_state(srv.app, [WAIT_Q1])
+    h = srv.login()
+    status, _, body = srv.request("POST", WAIT_REF + "/reply",
+                                  {"kind": "text", "text": "yes", "since": WAIT_Q1["since"]}, headers=h)
+    assert status == 409 and body == {"error": "item changed since shown"}
+    with srv.db() as conn:
+        assert inbox.list_items(conn) == []
+
+
+def test_bare_item_rewritten_with_new_since_is_not_pinned(srv):
+    """A hand-written entry with a broken kind, rewritten correctly: the corrected version shows as lgtm."""
+    _write_state(srv.app, [{**LGTM_ATT, "kind": "lgtm-wan ted"}])
+    h = srv.login()
+    assert srv.request("GET", "/api/items", headers=h)[2]["items"][0]["type"] == "notice"
+    _write_state(srv.app, [{**LGTM_ATT, "since": "2026-12-02T09:30:00Z"}])
+    view = srv.request("GET", "/api/items", headers=h)[2]["items"][0]
+    assert (view["type"], view["tampered"]) == ("lgtm", False)
 
 
 def test_body_and_recommended_why_snapshotted(srv):
@@ -432,8 +498,9 @@ def test_reply_option_with_note(srv):
 def test_reply_to_bare_materializes(srv):
     _write_state(srv.app, [LGTM_ATT])
     h = srv.login()
+    srv.request("GET", "/api/items", headers=h)
     ref = urllib.parse.quote("A:rm:lgtm-wanted:3348", safe="")
-    status, _, body = srv.request("POST", f"/api/items/{ref}/reply", {"kind": "text", "text": "not yet"}, headers=h)
+    status, _, body = srv.request("POST", f"/api/items/{ref}/reply", {"kind": "text", "text": "not yet", "since": LGTM_ATT["since"]}, headers=h)
     assert status == 200, body
     with srv.db() as conn:
         items = inbox.list_items(conn)
@@ -443,7 +510,7 @@ def test_reply_to_bare_materializes(srv):
         assert it["type"] == "lgtm" and it["summary"] == "lgtm wanted on #3348" and it["pr"] == 3348
         assert inbox.get_item(conn, it["id"])["replies"][0]["text"] == "not yet"
     # a second reply to the same bare ref lands on the same item, and the list no longer shows a bare one
-    srv.request("POST", "/api/items/A:rm:lgtm-wanted:3348/reply", {"kind": "ack"}, headers=h)
+    srv.request("POST", "/api/items/A:rm:lgtm-wanted:3348/reply", {"kind": "ack", "since": LGTM_ATT["since"]}, headers=h)
     with srv.db() as conn:
         assert len(inbox.list_items(conn)) == 1
         assert len(inbox.get_item(conn, it["id"])["replies"]) == 2
@@ -454,7 +521,7 @@ def test_reply_to_bare_materializes(srv):
 def test_reply_to_unknown_404(srv):
     h = srv.login()
     assert srv.request("POST", "/api/items/I-9/reply", {"kind": "ack"}, headers=h)[0] == 404
-    assert srv.request("POST", "/api/items/A:nope/reply", {"kind": "ack"}, headers=h)[0] == 404
+    assert srv.request("POST", "/api/items/A:nope/reply", {"kind": "ack", "since": "x"}, headers=h)[0] == 404
     assert srv.request("GET", "/api/items/I-9", headers=h)[0] == 404
     assert srv.request("GET", "/api/items/garbage", headers=h)[0] == 404
 

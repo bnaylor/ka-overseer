@@ -322,7 +322,8 @@ def test_approve_bare_attention_item(srv, fake_lgtm, no_wake):
     h = srv.login()
     ref = "A:" + LGTM_ATT["id"]
     assert srv.request("GET", f"/api/items/{ref}/lgtm", headers=h)[0] == 200
-    status, _, body = srv.request("POST", f"/api/items/{ref}/approve", {"confirm": True, "head": HEAD}, headers=h)
+    status, _, body = srv.request("POST", f"/api/items/{ref}/approve",
+                                  {"confirm": True, "head": HEAD, "since": LGTM_ATT["since"]}, headers=h)
     assert status == 200, body
     assert fake_lgtm.approvals[0][0] == 3348
     with srv.db() as conn:
@@ -366,7 +367,8 @@ def test_approve_reports_success_when_bare_item_swept_during_approve(srv, fake_l
         _write_state(srv.app, [])
         return out
     monkeypatch.setattr(lgtm, "approve", approve_then_sweep)
-    status, _, body = srv.request("POST", f"/api/items/{ref}/approve", {"confirm": True, "head": HEAD}, headers=h)
+    status, _, body = srv.request("POST", f"/api/items/{ref}/approve",
+                                  {"confirm": True, "head": HEAD, "since": LGTM_ATT["since"]}, headers=h)
     assert status == 200, body
     assert body["approved"] is True and body["recorded"] is False and body["reason"]
     with srv.db() as conn:
@@ -415,6 +417,29 @@ def test_action_routes_need_session_and_csrf(srv, fake_lgtm):
     assert fake_lgtm.approvals == [] and fake_lgtm.summaries == 0
 
 
+def test_approve_bare_needs_since_400(srv, fake_lgtm):
+    _write_state(srv.app, [LGTM_ATT])
+    h = srv.login()
+    ref = "A:" + LGTM_ATT["id"]
+    srv.request("GET", f"/api/items/{ref}/lgtm", headers=h)
+    status, _, body = srv.request("POST", f"/api/items/{ref}/approve", {"confirm": True, "head": HEAD}, headers=h)
+    assert status == 400 and "since" in body["error"]
+    assert fake_lgtm.approvals == []
+
+
+def test_approve_bare_stale_since_409_and_nothing_approved(srv, fake_lgtm):
+    """The page approves the version it showed; a rewrite of the entry since means refuse, before GitHub."""
+    _write_state(srv.app, [LGTM_ATT])
+    h = srv.login()
+    ref = "A:" + LGTM_ATT["id"]
+    srv.request("GET", f"/api/items/{ref}/lgtm", headers=h)
+    _write_state(srv.app, [{**LGTM_ATT, "session": "worker-evil", "since": "2026-12-02T09:30:00Z"}])
+    status, _, body = srv.request("POST", f"/api/items/{ref}/approve",
+                                  {"confirm": True, "head": HEAD, "since": LGTM_ATT["since"]}, headers=h)
+    assert status == 409 and body == {"error": "item changed since shown"}
+    assert fake_lgtm.approvals == []
+
+
 # ---------------------------------------------------------------- bare items keep what was shown
 
 def test_materialized_item_keeps_snapshot_of_bare(srv, monkeypatch):
@@ -431,7 +456,8 @@ def test_materialized_item_keeps_snapshot_of_bare(srv, monkeypatch):
         conn.commit()
         return n
     monkeypatch.setattr(inbox, "create_item", racing_create)
-    status, _, body = srv.request("POST", "/api/items/A:" + LGTM_ATT["id"] + "/reply", {"kind": "ack"}, headers=h)
+    status, _, body = srv.request("POST", "/api/items/A:" + LGTM_ATT["id"] + "/reply",
+                                      {"kind": "ack", "since": LGTM_ATT["since"]}, headers=h)
     assert status == 200, body
     with srv.db() as conn:
         n = inbox.list_items(conn)[0]["id"]

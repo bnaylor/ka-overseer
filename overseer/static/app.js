@@ -239,6 +239,7 @@
       }
       const moved = r.item.status !== it.status;
       r.item = it;
+      if (r.expanded && versionNotice(r)) showErr(r.detailErr, versionNotice(r));
       if (r.closed) {
         r.closed = false;
         if (r.parts) r.parts.closed.hidden = true;
@@ -374,6 +375,7 @@
       }
       return;
     }
+    r.shownSince = r.item.since; // a bare item's reply is bound to the version the human opened
     if (!r.parts) r.body.append(spinner("Loading…"));
     if (!r.closed && (r.stale || !r.data)) {
       try {
@@ -388,7 +390,7 @@
     const data = await api("GET", "/api/items/" + enc(r.id));
     r.data = data;
     r.stale = false;
-    showErr(r.detailErr, "");
+    showErr(r.detailErr, versionNotice(r));
     if (!r.parts) buildDetail(r);
     updateDetail(r);
   }
@@ -420,9 +422,9 @@
     if (d.body_html) {
       body.innerHTML = d.body_html; // server-rendered, escape-first markdown: the only HTML this page inserts
     } else {
-      body.append(el("p", {class: "muted"}, d.bare
-        ? "Raised automatically from state.json; there are no details beyond the summary."
-        : "No details."));
+      body.append(el("p", {class: "muted"}, !d.bare ? "No details."
+        : type === "lgtm" ? "Raised automatically from state.json; the PR's facts are below."
+        : "Raised automatically from state.json; there are no details beyond the summary."));
     }
 
     r.body.append(p.tampered, p.closed, meta, body);
@@ -482,6 +484,22 @@
     return r.ta.value.trim() ? r.ta.value : undefined;
   }
 
+  function isBare(r) {
+    return String(r.id).startsWith("A:");
+  }
+
+  // shown on an open bare row whose session has asked something new since the human opened it
+  function versionNotice(r) {
+    return isBare(r) && r.shownSince !== undefined && r.item.since !== r.shownSince
+      ? "The session has asked something new since you opened this (see the summary above). " +
+        "Your text is kept; read the new question before you send."
+      : "";
+  }
+
+  function changedSinceShown(e) {
+    return e.status === 409 && (e.body || {}).error === "item changed since shown";
+  }
+
   async function sendReply(r, body, err, done, onSent) {
     showErr(err, "");
     if (body.kind === "text" && !(body.text || "").trim()) {
@@ -489,6 +507,9 @@
       return;
     }
     const sent = r.ta.value;
+    // a bare item's reply is bound to the version the human opened; the server refuses it if the session
+    // has asked something new since
+    if (isBare(r)) body = {...body, since: r.shownSince};
     r.busy = true;
     updateControls(r);
     try {
@@ -499,6 +520,11 @@
       r.stale = true;
       refresh();
     } catch (e) {
+      if (isBare(r) && changedSinceShown(e)) {
+        r.shownSince = r.item.since; // the human now sees the new question; the next send answers it
+        showErr(err, "The session asked something new since you opened this. Read the question above, then send again.");
+        return;
+      }
       showErr(err, e.message);
     } finally {
       r.busy = false;
@@ -892,7 +918,9 @@
     r.busy = true;
     updateControls(r);
     try {
-      const res = await api("POST", "/api/items/" + enc(r.id) + "/approve", {confirm: lg.armed, head: lg.head});
+      const body = {confirm: lg.armed, head: lg.head};
+      if (isBare(r)) body.since = r.shownSince;
+      const res = await api("POST", "/api/items/" + enc(r.id) + "/approve", body);
       lg.approved = true;
       lg.armed = false;
       lg.result.hidden = false;
@@ -909,7 +937,12 @@
       refresh();
     } catch (e) {
       const b = e.body || {};
-      if (e.status === 409 && b.error === "PR changed since shown") {
+      if (isBare(r) && changedSinceShown(e)) {
+        r.shownSince = r.item.since;
+        lg.armed = false;
+        renderArm(lg);
+        showErr(lg.err, "This item changed since you opened it. Read it above, then approve again. Nothing was approved.");
+      } else if (e.status === 409 && b.error === "PR changed since shown") {
         showErr(lg.err, "The PR changed since you looked. The fresh facts are above; review them, then approve again.");
         r.busy = false;
         await loadLgtm(r, true);

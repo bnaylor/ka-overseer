@@ -90,6 +90,11 @@ class Upstream(Exception):
 CONTEXT_FIELDS = ("type", "session", "pr", "summary", "attention_id")
 
 
+def _bare_key(ref, since):
+    """Snapshot key of one version of a bare attention stand-in."""
+    return f"{ref}@{since}"
+
+
 def _shown_fields(item):
     """What the human sees of an item and what a reply is bound to; fixed at first sight. Works for bare
     attention stand-ins too (their empty fields stay empty)."""
@@ -200,11 +205,14 @@ class App:
 
     def shown(self, item):
         """What the human is shown for this item, fixed at first sight (see _shown_fields). Keyed by the
-        item number, or by the "A:<id>" ref for a bare attention stand-in. Callers must not mutate it."""
+        item number, or for a bare attention stand-in by its "A:<id>" ref and `since`: a session that asks a
+        new question keeps its id but gets a new `since`, and that is a new sighting, not a tampered one.
+        Callers must not mutate it."""
+        key = _bare_key(item["id"], item.get("since")) if item.get("bare") else item["id"]
         with self._lock:
-            if item["id"] not in self.snapshots:
-                self.snapshots[item["id"]] = json.loads(json.dumps(_shown_fields(item)))
-            return self.snapshots[item["id"]]
+            if key not in self.snapshots:
+                self.snapshots[key] = json.loads(json.dumps(_shown_fields(item)))
+            return self.snapshots[key]
 
     def snapshot(self, item):
         """The command list as first shown; the run endpoint (Task 8) runs this text, never the db's."""
@@ -255,20 +263,31 @@ class App:
                 return i["id"]
         return None
 
-    def _resolve(self, ref, materialize=False):
-        """Item number for a ref ("I-3", "3", or "A:<attention id>"); KeyError if there is none."""
+    def _seen_bare(self, ref):
+        return any(k.startswith(ref + "@") for k in self.snapshots)
+
+    def _check_bare_version(self, ref, a, since):
+        """Changed unless `a` (the live attention entry for bare `ref`) is the version the human was shown:
+        same `since`, a snapshot the server took when it served that version, and no edit since."""
+        if (a is None or a.get("since") != since or _bare_key(ref, since) not in self.snapshots
+                or self.tampered(inbox.merge_attention([], [a])[0])):
+            raise Changed("item changed since shown")
+
+    def _resolve(self, ref, materialize=False, since=None):
+        """Item number for a ref ("I-3", "3", or "A:<attention id>"); KeyError if there is none. Materializing
+        a bare ref needs the `since` of the version the human was shown."""
         if ref.startswith("A:"):
             aid = ref[2:]
             n = self._linked(aid)
             if n is not None:
                 return n
             a = self._attention(aid)
-            if not materialize or (a is None and ref not in self.snapshots):
+            if not materialize or (a is None and not self._seen_bare(ref)):
                 raise KeyError(ref)
-            # made from what the human was shown; if state.json's entry has since changed or gone, refuse
-            if a is None or self.tampered(inbox.merge_attention([], [a])[0]):
-                raise Changed("item changed since shown")
-            snap = self.snapshots[ref]
+            # made from the version the human was shown; if state.json's entry has moved on (a new question,
+            # a rewrite) or gone, was edited without moving on, or this version was never served, refuse
+            self._check_bare_version(ref, a, since)
+            snap = self.snapshots[_bare_key(ref, since)]
             rec = {"type": snap["type"], "summary": snap["summary"], "session": snap["session"], "pr": snap["pr"],
                    "body": "", "attention_id": aid}
             n = inbox.create_item(self._conn, rec, self._iso(), validate=False, source="attention")
@@ -302,16 +321,17 @@ class App:
 
     # -- replies
 
-    def reply(self, item_ref, kind, option=None, text=None):
+    def reply(self, item_ref, kind, option=None, text=None, since=None):
+        """`since`: for a bare "A:" ref, the `since` of the version the human was shown."""
         if kind not in inbox.REPLY_KINDS:
             raise BadRequest(f"unknown kind {kind!r}")
         with self._lock:
             try:
                 # a bare attention item has no options, so an option reply must not materialize one
-                n = self._resolve(item_ref, materialize=kind != "option")
+                n = self._resolve(item_ref, materialize=kind != "option", since=since)
             except KeyError:
                 if kind == "option" and item_ref.startswith("A:") and (
-                        self._attention(item_ref[2:]) or item_ref in self.snapshots):
+                        self._attention(item_ref[2:]) or self._seen_bare(item_ref)):
                     raise BadRequest("option is not one of the item's labels")
                 raise
             item = inbox.get_item(self._conn, n)
@@ -508,11 +528,16 @@ class App:
                 inbox.cache_put(self._conn, pr, f["head"], summary, self._iso())
         return summary
 
-    def approve(self, item_ref, confirm, head):
+    def approve(self, item_ref, confirm, head, shown_since=None):
         """Approve the PR of a live lgtm item as the human, at the head the page showed (`head`, full SHA):
-        refuse if the PR has moved since, refuse on blockers, ask again on warnings."""
+        refuse if the PR has moved since, refuse on blockers, ask again on warnings. For a bare "A:" ref,
+        `shown_since` is the version the page showed; refuse before GitHub if the entry has moved on."""
         with self._approve_lock:
             pr = self._lgtm_pr(item_ref)
+            if item_ref.startswith("A:"):
+                with self._lock:
+                    if self._linked(item_ref[2:]) is None:
+                        self._check_bare_version(item_ref, self._attention(item_ref[2:]), shown_since)
             raw, f, since, warns, blocks = self._lgtm_facts(pr)
             if f["head"] != head:
                 raise Conflict({"error": "PR changed since shown", "head": f["head"]})
@@ -530,7 +555,7 @@ class App:
             # GitHub has approved by now. If the item closed, or a bare item's attention entry changed or was
             # swept, during the gh calls, that must not read as a refusal: report it approved but unrecorded.
             try:
-                rec = self.reply(item_ref, "approve", text=text)
+                rec = self.reply(item_ref, "approve", text=text, since=shown_since)
             except inbox.ClosedItem:
                 reason = "item closed"
             except Changed as e:
@@ -767,14 +792,16 @@ class _Handler(BaseHTTPRequestHandler):
     @route("POST", "/api/items/([^/]+)/reply")
     def api_reply(self, ref):
         b = self._body()
-        kind, option, text = b.get("kind"), b.get("option"), b.get("text")
+        kind, option, text, since = b.get("kind"), b.get("option"), b.get("text"), b.get("since")
         if kind not in HUMAN_REPLY_KINDS:
             raise BadRequest("kind must be one of " + ", ".join(HUMAN_REPLY_KINDS))
-        if not all(x is None or isinstance(x, str) for x in (option, text)):
-            raise BadRequest("option and text must be strings")
+        if not all(x is None or isinstance(x, str) for x in (option, text, since)):
+            raise BadRequest("option, text and since must be strings")
         if kind == "text" and not (text or "").strip():
             raise BadRequest("a text reply needs text")
-        rec = self.app.reply(ref, kind, option=option if kind == "option" else None, text=text)
+        if ref.startswith("A:") and since is None:
+            raise BadRequest("a reply to a bare item needs the since it was shown")
+        rec = self.app.reply(ref, kind, option=option if kind == "option" else None, text=text, since=since)
         self._json(200, {"reply_id": rec["id"]})
 
     @route("POST", "/api/items/([^/]+)/run")
@@ -827,12 +854,14 @@ class _Handler(BaseHTTPRequestHandler):
     @route("POST", "/api/items/([^/]+)/approve")
     def api_approve(self, ref):
         b = self._body()
-        confirm, head = b.get("confirm", False), b.get("head")
+        confirm, head, since = b.get("confirm", False), b.get("head"), b.get("since")
         if not isinstance(confirm, bool):
             raise BadRequest("confirm must be true or false")
         if not (isinstance(head, str) and head):
             raise BadRequest("head (the full head SHA shown) is required")
-        self._json(200, self.app.approve(ref, confirm, head))
+        if ref.startswith("A:") and not isinstance(since, str):
+            raise BadRequest("approving a bare item needs the since it was shown")
+        self._json(200, self.app.approve(ref, confirm, head, shown_since=since))
 
     @route("GET", "/api/events")
     def api_events(self):
