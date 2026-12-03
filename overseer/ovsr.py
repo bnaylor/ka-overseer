@@ -543,7 +543,7 @@ def cmd_replies(p, a):
             if ok:
                 verified.append(entry)
             else:
-                entry["why"] = ("not signed by the running server (restarted or forged)" if ok is False
+                entry["why"] = ("not vouched for by the running server (restarted, forged, or already relayed once)" if ok is False
                                 else "server not running")
                 unverified.append(entry)
         I.mark_consumed(conn, [r["id"] for r in rows])

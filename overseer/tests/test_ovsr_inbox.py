@@ -115,7 +115,7 @@ def test_replies_verified_and_unverified(tmp_path, monkeypatch, capsys):
     assert [r["option"] for r in out["verified"]] == ["A"]
     assert out["verified"][0]["item"] == "I-1"
     assert [r["text"] for r in out["unverified"]] == ["actually B"]
-    assert out["unverified"][0]["why"] == "not signed by the running server (restarted or forged)"
+    assert out["unverified"][0]["why"] == "not vouched for by the running server (restarted, forged, or already relayed once)"
     assert run(d, ["replies"], monkeypatch) == 0
     assert json.loads(capsys.readouterr().out) == {"verified": [], "unverified": []}
 

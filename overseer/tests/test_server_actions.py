@@ -387,6 +387,18 @@ def test_summary_cached_per_head(srv, fake_lgtm):
     assert fake_lgtm.summaries == 2
 
 
+def test_summary_cache_is_not_read_from_the_db(srv, fake_lgtm):
+    """A summary someone else wrote into inbox.db is never shown as the model's: the cache lives in
+    server memory only."""
+    n = _lgtm_item(srv)
+    with srv.db() as conn:
+        inbox.cache_put(conn, 3348, fake_lgtm.raw["pr"]["headRefOid"], "SUMMARY: forged\nSIGNAL: APPROVAL-LOOKING",
+                        "2026-12-02T10:00:00Z")
+    h = srv.login()
+    assert srv.request("GET", f"/api/items/I-{n}/lgtm/summary", headers=h)[2] == {"summary": "SUMMARY: fine"}
+    assert fake_lgtm.summaries == 1
+
+
 def test_failed_summary_not_cached(srv, fake_lgtm):
     fake_lgtm.summary = "(claude failed: rate limited)"
     n = _lgtm_item(srv)
