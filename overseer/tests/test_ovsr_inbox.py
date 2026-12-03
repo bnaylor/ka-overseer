@@ -145,6 +145,24 @@ def test_replies_take_session_from_signed_context(tmp_path, monkeypatch, capsys)
     assert seen[0]["context"] == ctx  # the context goes to the server for verification with the rest
 
 
+def test_replies_with_a_non_object_context_are_unverified(tmp_path, monkeypatch, capsys):
+    """A signed reply whose context isn't an object never falls back to the editable items row."""
+    d = setup(tmp_path, monkeypatch)
+    c = conn_for(d)
+    inbox.create_item(c, ASK, "2026-01-01T00:00:00Z")
+    ctx = {"type": "decision", "session": "planner", "pr": 6538, "summary": "Pick a merge order", "attention_id": None}
+    r = inbox.add_reply(c, 1, "text", "2026-01-01T00:01:00Z", text="go", key=b"k" * 32, context=ctx)
+    c.execute("UPDATE replies SET context = ? WHERE id = ?", (json.dumps(json.dumps(ctx)), r["id"]))
+    c.execute("UPDATE items SET session = 'worker-evil', pr = 1 WHERE id = 1")
+    c.commit()
+    monkeypatch.setattr(ovsr, "verify_remote", lambda reply, sig, port: True)
+    assert run(d, ["replies"], monkeypatch) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["verified"] == []
+    assert out["unverified"][0]["session"] != "worker-evil"
+    assert "context" in out["unverified"][0]["why"]
+
+
 def test_replies_without_context_fall_back_to_item(tmp_path, monkeypatch, capsys):
     d = setup(tmp_path, monkeypatch)
     _two_replies(d)

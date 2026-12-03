@@ -229,10 +229,10 @@ def set_sig(conn, reply_id, sig):
 
 
 def reply_payload(reply):
-    body = {k: reply.get(k) for k in ("id", "item_id", "ts", "kind", "option", "text")}
-    for f in ("run", "context"):
-        v = reply.get(f)
-        body[f] = json.loads(v) if isinstance(v, str) else v
+    """The signed bytes: every field exactly as the reader will use it. `run` and `context` are signed as
+    decoded (rows read back are decoded the same way), and a string there is signed as a string, never
+    decoded once more: a value re-encoded in the db must not verify as the object it wraps."""
+    body = {k: reply.get(k) for k in ("id", "item_id", "ts", "kind", "option", "text", "run", "context")}
     return json.dumps(body, sort_keys=True, separators=(",", ":")).encode()
 
 

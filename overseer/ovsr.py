@@ -533,14 +533,21 @@ def cmd_replies(p, a):
     try:
         rows = I.unconsumed(conn)
         for r in rows:
-            ok = verify_remote({k: r[k] for k in _REPLY_ROW_KEYS}, r["sig"], port)
+            ctx = r.get("context")
             # Who the answer is for comes from the signed context (the item as the human saw it), not the
-            # items row, which any local process can edit. The join is only for rows written without one.
-            about = r["context"] if isinstance(r.get("context"), dict) else r
+            # items row, which any local process can edit. The join is only for rows written without one,
+            # and a context that is there but isn't an object is never trusted (nor sent to be verified).
+            bad_ctx = ctx is not None and not isinstance(ctx, dict)
+            ok = False if bad_ctx else verify_remote({k: r[k] for k in _REPLY_ROW_KEYS}, r["sig"], port)
+            about = ctx if isinstance(ctx, dict) else r
             entry = {"item": I.display_id(r["item_id"]), "type": about.get("type"), "summary": about.get("summary"),
                      "session": about.get("session"), "pr": about.get("pr"), "kind": r["kind"],
                      "option": r["option"], "text": r["text"], "run": r["run"], "ts": r["ts"]}
-            if ok:
+            if bad_ctx:
+                entry.update(type=None, summary=None, session=None, pr=None,
+                             why="its signed context was altered (not an object)")
+                unverified.append(entry)
+            elif ok:
                 verified.append(entry)
             else:
                 entry["why"] = ("not vouched for by the running server (restarted, forged, or already relayed once)" if ok is False
