@@ -223,6 +223,7 @@
         r.id = it.id;
         r.li.dataset.id = it.id;
         rows.set(it.id, r);
+        resetDetail(r); // the real item may be another kind entirely (the Overseer's rich item): rebuild
       }
     }
     for (const it of data.items) {
@@ -259,6 +260,19 @@
     }
     firstLoad = false;
     updateCounts();
+  }
+
+  // Drop a row's built detail so the next load builds it afresh for what the row now is; unsent text in
+  // its reply box is carried into the new one.
+  function resetDetail(r) {
+    r.keepText = r.ta ? r.ta.value : "";
+    r.parts = null;
+    r.data = null;
+    r.controls = [];
+    r.steps = [];
+    r.lg = null;
+    r.stale = true;
+    r.body.replaceChildren(r.detailErr);
   }
 
   function placeRow(r) {
@@ -594,6 +608,10 @@
   function buildReplyBox(r) {
     const type = r.data.type, err = errEl();
     r.ta = el("textarea", {rows: "3", placeholder: PLACEHOLDER[type] || "A free-form reply to the Overseer"});
+    if (r.keepText) { // text typed before the row was rebuilt for a different item
+      r.ta.value = r.keepText;
+      r.keepText = "";
+    }
     const send = button("Send reply", "primary", () => sendReply(r, {kind: "text", text: r.ta.value}, err, "Reply sent"));
     r.ta.addEventListener("keydown", (ev) => {
       if (ev.key === "Enter" && (ev.metaKey || ev.ctrlKey)) {
