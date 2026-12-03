@@ -294,14 +294,24 @@ const findText = (root, sel, text) => root.querySelectorAll(sel).find((n) => n.t
   await flush();
   assert.strictEqual(srv.posts.pop().body.since, "2026-12-02T09:40:00Z");
   liBare.querySelector("textarea").value = "half typed";
-  const i4 = item("I-4", {type: "notice", status: "answered", attention_id: "x", summary: "bare one", created: "2026-12-02T11:00:00Z"});
+  // the real item can be a different kind from the bare stand-in (the Overseer's own rich item linked by
+  // attention_id): the open row is rebuilt for it, not left showing the bare placeholder
+  const i4 = item("I-4", {type: "command", status: "answered", attention_id: "x", summary: "bare one",
+    created: "2026-12-02T11:00:00Z", options: [], recommended: null,
+    commands: [{cmd: "echo hi", expect: "hi", why_human: "blocked"}]});
   srv.details["I-4"] = i4;
   srv.listing = listing([i4, i3]);
   sources[0].emit("rev", "5");
   await flush();
   assert.strictEqual(row("I-4"), liBare);
-  assert.strictEqual(liBare.querySelector("textarea").value, "half typed");
+  const replyBoxes = liBare.querySelectorAll("textarea").filter((t) => t.parentNode.classList.contains("reply"));
+  assert.strictEqual(replyBoxes.length, 1);
+  assert.strictEqual(replyBoxes[0].value, "half typed"); // carried into the rebuilt reply box
   assert.ok(!liBare.classList.contains("fresh") && liBare.parentNode === $("#waiting"));
+  assert.ok(!liBare.textContent.includes("Raised automatically"), "the bare placeholder must not survive");
+  assert.ok(htmlWrites.some((w) => w.html.includes("body I-4")), "the real item's body is rendered");
+  assert.ok(liBare.textContent.includes("echo hi"));
+  assert.ok(findText(liBare, "button", "Run"));
 
   // lgtm: warnings make Approve ask twice; it sends the full head shown
   const lg = item("I-5", {type: "lgtm", options: [], recommended: null, pr: 77});
