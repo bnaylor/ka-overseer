@@ -23,8 +23,14 @@ GOOD = {"SUCCESS", "SKIPPED", "NEUTRAL"}
 BAD = {"FAILURE", "ERROR", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED", "STARTUP_FAILURE"}
 
 
-def _run(cmd):
-    out = subprocess.run(cmd, capture_output=True, text=True)
+GH_TIMEOUT = 60   # seconds; a Mac that sleeps mid-tick leaves a gh call hung for tens of minutes
+
+
+def _run(cmd, timeout=GH_TIMEOUT):
+    try:
+        out = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        raise RuntimeError(f"timed out after {timeout}s")
     if out.returncode != 0:
         raise RuntimeError(out.stderr.strip() or f"exit {out.returncode}")
     return out.stdout

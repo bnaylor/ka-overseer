@@ -348,3 +348,12 @@ def test_scope_searches_ask_for_more_than_the_default_30(monkeypatch):
     assert G._numbers(["--author", "@me"]) == [1, 2]
     cmd = seen[0]
     assert cmd[cmd.index("--limit") + 1] == "200"
+
+
+def test_run_turns_a_hung_gh_call_into_an_error_the_snapshot_records():
+    hang = ["python3", "-c", "import time; time.sleep(30)"]
+    try:
+        G._run(hang, timeout=0.5)
+        assert False, "a hung command must not return"
+    except RuntimeError as e:
+        assert "timed out after 0.5s" in str(e)
