@@ -35,6 +35,8 @@
     ]
   },
   "notify": "osascript",
+  "skill_name": "working-with-the-overseer",
+  "rules_file": "",
   "cwd_prefixes": [
     "/path/to/your/checkouts"
   ],

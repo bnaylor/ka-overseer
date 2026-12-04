@@ -27,14 +27,20 @@ def notify(title, text):
 
 
 INTRO_TEXT = """INTRO from the Overseer ({me}). I track every session working on {repo}, keep the dashboard, relay numbered rules, and poke stalled sessions. I may tell you to STOP only for a written rule; everything else is advice.
-FIRST: invoke the skill `working-with-the-overseer` with the Skill tool — it is in your skill listing now — and follow it. If the listing does not show it yet, read {skill}. Rules: {rules}. Dashboard: {dir}/dashboard.html.
+FIRST: invoke the skill `{skill_name}` with the Skill tool — it is in your skill listing now — and follow it. If the listing does not show it yet, read {skill}. Rules: {rules}. Dashboard: {dir}/dashboard.html.
 Reply now with a report in this exact shape (first line verbatim with your own name from ListAgents):
 OVERSEER REPORT <your-session-name>
-role: pr-minder|bug-minder|review-minder|task | theme: <topic> | driver: loop/<N>m|goal|manual | mode: auto|other
-prs: #<n> round <r> <k>-threads hold|no-hold <free text>; ...   (or: none)
+role: planner|dev|pr-minder|review-minder|task | theme: <topic> | driver: loop/<N>m|goal|manual | mode: auto|other
+prs: {prs_shape}; ...   (or: none)
 status: working|waiting-human: <question>|waiting-review|idle
 rules: <highest rule number you have read>
 From now on send me that report whenever your status or PR list changes, BEFORE you ask {human} anything (status waiting-human), before you stop a loop, and when I PING you."""
+
+
+def _prs_shape():
+    # without a gating bot there are no rounds to report, and only the threads count is checked
+    return ("#<n> round <r> <k>-threads hold|no-hold <free text>" if CFG.get("gating_bot")
+            else "#<n> <k>-threads <free text>")
 
 
 class Paths:
@@ -59,13 +65,21 @@ class Paths:
                 self.logs.mkdir(parents=True, exist_ok=True)
                 old.rename(new)
         self.roster = self.dir / "roster.json"
-        self.rules = self.dir.parent / "docs" / "rules.md"
-        self.skill = self.dir.parent / "skills" / "working-with-the-overseer" / "SKILL.md"
+        rf = CFG.get("rules_file")
+        self.rules = (Path(rf) if Path(rf).is_absolute() else self.dir.parent / rf) if rf else (self.dir.parent / "docs" / "rules.md")
+        self.skill = self.dir.parent / "skills" / CFG["skill_name"] / "SKILL.md"
         self.html = self.dir / "dashboard.html"
+
+
+def _rules_in_file(p):
+    text = p.rules.read_text() if p.rules.exists() else ""
+    return max((int(m) for m in re.findall(r"^(?:~~)?(\d+)\. ", text, re.M)), default=0)
 
 
 def _load(p):
     try:
+        if not p.state.exists():      # a fresh install starts at its own rules file, not the origin team's count
+            return {**S.load_state(p.state), "rules_version": _rules_in_file(p)}
         return S.load_state(p.state)
     except json.JSONDecodeError:
         return S.rebuild_from_log(p.log)
@@ -220,7 +234,7 @@ def _tick_locked(p, a, state, now, gh_errors, fresh):
         state["overseer"]["session"] = a.session
         me = S.session(state, a.session)
         me.update(role="overseer", status="working", last_report=now, rules_ack=state["rules_version"],
-                  theme=me["theme"] or "all kube-agents sessions", driver=me["driver"] or "loop")
+                  theme=me["theme"] or f"all {CFG['repo']} sessions", driver=me["driver"] or "loop")
         S.write_atomic(p.dir / "OVERSEER", a.session + "\n")   # one line, grep-proof: who the Overseer is right now
     new = S.apply_roster(state, _roster(p), now)
     new += S.raise_orphans(state, now, fresh=fresh)   # after the snapshot: a dropped PR that merged raises nothing
@@ -367,8 +381,8 @@ def cmd_decision(p, a):
 
 def cmd_rule(p, a):
     text = p.rules.read_text() if p.rules.exists() else "# Overseer rules\n\n## Rules\n\n"
-    nums = [int(m) for m in re.findall(r"^(?:~~)?(\d+)\. ", text, re.M)]
-    n = (max(nums) if nums else 0) + 1
+    n = _rules_in_file(p) + 1
+    p.rules.parent.mkdir(parents=True, exist_ok=True)
     p.rules.write_text(text.rstrip("\n") + f"\n{n}. {a.text}\n")
     state = _load(p)
     state["rules_version"] = n
@@ -382,7 +396,8 @@ def cmd_intro(p, a):
     S.session(state, a.session)["last_poke"] = S.now_iso()
     _finish(p, state)
     print(INTRO_TEXT.format(me=state["overseer"].get("session") or "this session", dir=p.dir, repo=CFG["repo"],
-                            human=CFG["human"], skill=p.skill, rules=p.rules))
+                            human=CFG["human"], skill=p.skill, skill_name=CFG["skill_name"],
+                            rules=p.rules, prs_shape=_prs_shape()))
     return 0
 
 

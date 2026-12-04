@@ -361,3 +361,46 @@ def test_no_cap_hold_unless_authors_are_configured():
     s = base()
     s["prs"]["77"] = {**S._pr_row(), "author": "pr-bot", "state": "OPEN", "rounds": 9}
     assert not [x for x in X.compute_actions(s, T_PLUS_3H) if x["type"] == "HOLD"]
+
+
+def test_planner_idle_in_roster_is_not_stalled_but_a_dev_is():
+    for role, expected in (("planner", 0), ("dev", 1)):
+        s = S.empty_state()
+        S.session(s, "worker-x").update(role=role, status="working", roster_status="idle", cadence_min=30,
+                                        last_report=T0, last_activity=T0)
+        assert len(types(X.compute_actions(s, T_PLUS_3H), "PING")) == expected
+
+
+def test_green_untouched_draft_pings_its_owner():
+    s = base()
+    s["sessions"]["worker-1"].update(status="waiting-review", last_report=T_PLUS_3H)
+    s["prs"]["5"].update(draft=True, last_activity=T0)
+    a = types(X.compute_actions(s, "2026-10-01T21:10:00Z"), "PING")
+    assert a and a[0]["kind"] == "draft-stuck" and a[0]["pr"] == 5
+
+
+def test_draft_stuck_ignores_held_red_threaded_and_fresh_drafts():
+    for change in ({"hold": True}, {"checks": "red"}, {"unresolved_threads": 1}, {"last_activity": "2026-10-01T20:30:00Z"}):
+        s = base()
+        s["sessions"]["worker-1"].update(status="waiting-review", last_report=T_PLUS_3H)
+        s["prs"]["5"].update(draft=True, **change)
+        assert not [a for a in X.compute_actions(s, "2026-10-01T21:10:00Z") if a["kind"] == "draft-stuck"], change
+
+
+def _idle_team(planner_report=T0, dev_report=T0):
+    s = S.empty_state()
+    S.session(s, "worker-dev-a").update(role="dev", status="idle", roster_status="idle", last_report=dev_report)
+    S.session(s, "worker-planner").update(role="planner", status="working", roster_status="idle", last_report=planner_report)
+    return s
+
+
+def test_idle_dev_and_silent_planner_pings_the_planner():
+    a = [x for x in X.compute_actions(_idle_team(), T_PLUS_3H) if x["kind"] == "pipeline-idle"]
+    assert len(a) == 1 and a[0]["session"] == "worker-planner" and a[0]["type"] == "PING" and "worker-dev-a" in a[0]["reason"]
+
+
+def test_pipeline_idle_stays_quiet_when_the_planner_just_reported_or_the_dev_has_work():
+    assert not [x for x in X.compute_actions(_idle_team(planner_report="2026-10-01T20:30:00Z"), T_PLUS_3H) if x["kind"] == "pipeline-idle"]
+    s = _idle_team()
+    S.pr(s, 9).update(owner="worker-dev-a", state="OPEN", checks="red", unresolved_threads=0, last_activity=T0)
+    assert not [x for x in X.compute_actions(s, T_PLUS_3H) if x["kind"] == "pipeline-idle"]

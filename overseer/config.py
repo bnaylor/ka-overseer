@@ -37,6 +37,8 @@ DEFAULTS = {
         "reviewed": ["--search", "reviewed-by:@me -author:@me"],
     },
     "notify": "osascript",
+    "skill_name": "working-with-the-overseer",   # the skill sessions load; skills/<skill_name>/SKILL.md
+    "rules_file": "",                            # relative to repo root (or absolute); empty = docs/rules.md
     "inbox_port": 8787,
     "inbox_tmux_target": "",            # tmux pane of the Overseer, e.g. "overseer:0.0"; empty = no fallback
     "inbox_wake_confirm_s": 180,        # replies unread this long after an inject note -> tmux fallback

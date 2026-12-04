@@ -157,7 +157,7 @@ def test_tick_fills_in_the_overseers_own_row(tmp_path, monkeypatch, capsys):
         {"name": "worker-65", "status": "busy", "kind": "interactive", "started_at": "2026-01-01T00:00:00Z"}]}))
     ovsr.main(["--dir", d, "tick", "--no-gh", "--session", "worker-65"])
     me = S.load_state(Path(d) / "state.json")["sessions"]["worker-65"]
-    assert me["role"] == "overseer" and me["status"] == "working" and me["last_report"] and me["rules_ack"] == 9
+    assert me["role"] == "overseer" and me["status"] == "working" and me["last_report"] and me["rules_ack"] == 2   # fixture rules.md has 2
 
 
 def test_report_refreshes_drift_without_a_github_pull(tmp_path, monkeypatch, capsys):
@@ -344,3 +344,16 @@ def test_a_cap_hold_starts_a_drift_review_like_a_drift_check(tmp_path, monkeypat
     acts = [{"type": "ATTENTION", "kind": "cap-hold", "pr": 7}, {"type": "HOLD", "kind": "cap-hold", "pr": 7},
             {"type": "ATTENTION", "kind": "orphan", "pr": 8}]
     assert ovsr._drift_tick(ovsr.Paths(tmp_path), st, acts, S.now_iso()) == [7] and launched == [7]
+
+
+def test_rules_file_config_and_intro_prs_shape(tmp_path, monkeypatch, capsys):
+    d = setup(tmp_path, monkeypatch)
+    local_rules = tmp_path / "docs" / "rules.local.md"
+    local_rules.write_text("# Local rules\n\n1. a\n2. b\n3. c\n")
+    monkeypatch.setitem(ovsr.CFG, "rules_file", "docs/rules.local.md")
+    monkeypatch.setitem(ovsr.CFG, "gating_bot", "")
+    assert ovsr.main(["--dir", d, "intro", "worker-1"]) == 0
+    out = capsys.readouterr().out
+    assert "docs/rules.local.md" in out
+    assert "prs: #<n> <k>-threads <free text>" in out
+    assert S.load_state(Path(d) / "state.json")["rules_version"] == 3

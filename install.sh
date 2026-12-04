@@ -16,9 +16,10 @@ command -v gh >/dev/null && { gh auth status >/dev/null 2>&1 || need "gh is not 
 command -v claude >/dev/null || need "claude (Claude Code CLI) is not on PATH"
 (( fail )) && exit 1
 
+skill=$(python3 -c "import sys; sys.path.insert(0, '$here/overseer'); import config; print(config.CFG['skill_name'])")
 mkdir -p ~/.claude/skills
-ln -sfn "$here/skills/working-with-the-overseer" ~/.claude/skills/working-with-the-overseer
-echo "skill linked: ~/.claude/skills/working-with-the-overseer -> $here/skills/working-with-the-overseer"
+ln -sfn "$here/skills/$skill" ~/.claude/skills/"$skill"
+echo "skill linked: ~/.claude/skills/$skill -> $here/skills/$skill"
 chmod +x "$here/overseer/watch.sh"
 python3 -m pytest "$here/overseer/tests" -q
 
