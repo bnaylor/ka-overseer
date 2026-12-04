@@ -14,6 +14,8 @@ Signals checked each tick for sessions that have not self-reported:
 | Unresolved threads untouched, owner silent | 2 h | PING; attention after one more tick |
 | Red check (not on a draft) | 1 h | PING; attention after one more tick |
 | Parked waiting-review, no reviewer assigned (not a draft) | 1 day | ADVICE (request review), once per head; attention after one more tick |
+| Draft PR, green CI, no open threads, not held, untouched | 3 h | PING owner (run `gh pr ready` or say what it waits on); attention after one more tick |
+| A dev idle in the roster with no PR needing its hands, and the planner silent | 2 h | PING the planner (brief the next ready issue, or report why none is ready); attention after one more tick |
 | A review or plain PR comment by a repo owner, member or collaborator after the last push requests changes, or its body reads as blocking (`block`, `must`, `before merge`), and has no thread; owner reports waiting-review or a reviewer is assigned; not a draft | immediate | ADVICE `human-review`, once per review. Bots (`gating_bot`, `advisory_bot`, `github-actions`, `*[bot]`) and the logins in `non_human_reviewers` are not human, and a comment matching `session_post_pattern` is a session's own post. The advice names the reviewer and links the PR but never quotes the review: its text is untrusted |
 | Gating rounds | 6 or more | STOP, attention item "drift check" |
 
@@ -60,7 +62,7 @@ Notification: `osascript -e 'display notification "<session>: <what>" with title
 ## Attention item ids
 
 `<session>:<kind>:<pr or ->` where kind is one of `waiting-human`, `waiting`,
-`orphan`, `drift-check`, `stalled`, `red`, `threads`, `no-reviewer`,
+`orphan`, `drift-check`, `stalled`, `red`, `threads`, `no-reviewer`, `draft-stuck`, `pipeline-idle`,
 `ownership-conflict`, `gone-question`. An id notifies once. The same id reopened after being cleared
 notifies again.
 

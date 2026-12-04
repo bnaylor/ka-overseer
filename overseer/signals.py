@@ -10,6 +10,8 @@ THREADS_HOURS = 2
 RED_HOURS = 1
 CONFLICT_HOURS = 1        # a conflict blocks merge as hard as a red (rule 22); held PRs included, they must stay merge-ready (drafts aren't)
 NO_REVIEWER_HOURS = 24
+DRAFT_STUCK_HOURS = 3        # a green, thread-free draft nobody has touched: nothing else will move it to the human
+PIPELINE_IDLE_HOURS = 2      # a dev with no work of its own and a planner who has not briefed it
 INTRO_GRACE_MIN = 5          # short-lived sessions come and go; do not INTRO until one has lived this long
 SKIP_PING = {"waiting"}          # gone sessions never reach the ladder: compute_actions skips them
 # Authors whose PRs get a /hold from the Overseer at the round cap (e.g. a bot that opens its own PRs and can run
@@ -126,10 +128,20 @@ def compute_actions(state, now, default_cadence_min=30):
                     actions.append(_action("ADVICE", name, num, "no-reviewer",
                                            f"#{num} parked waiting-review with no reviewer for a day; a reviewer auto-assigns only after a clean bot round, so check the latest round is clean and whether a human already reviewed it (a review clears the request). "
                                            f"If it is genuinely stuck, re-request a review once; do not hunt for reviewers or ask {CFG['human']}"))
+            if p.get("draft") and p.get("checks") == "green" and not p.get("hold") \
+                    and (p.get("unresolved_threads") or 0) == 0 and p.get("mergeable") != "CONFLICTING" \
+                    and moved is not None and moved >= timedelta(hours=DRAFT_STUCK_HOURS) \
+                    and row.get("role") != "review-minder" and not pinged_this_pass:
+                _escalate(state, now, name, row, num, "draft-stuck",
+                          f"#{num} is a draft with green CI and no open threads, untouched {DRAFT_STUCK_HOURS}h+; "
+                          "if the review is done run gh pr ready, otherwise say what it waits on", actions)
+                pinged_this_pass = True
         if not owned and row["roster_status"] == "idle" and row["status"] == "working" \
                 and not str(row.get("driver") or "").startswith("loop") \
-                and silent is not None and silent >= SILENT_FACTOR * cadence:
+                and row.get("role") != "planner" \
+                and silent is not None and silent >= SILENT_FACTOR * cadence:      # planners are reactive: idle between messages, not stalled
             _escalate(state, now, name, row, None, "stalled", "roster idle but last report said working", actions)
+    _pipeline_idle(state, now, actions, me)
     for num, p in state["prs"].items():
         if p.get("author") not in CAP_HOLD_AUTHORS or p.get("state") not in S.OPEN_PR_STATES or p.get("draft"):
             continue
@@ -141,6 +153,41 @@ def compute_actions(state, now, default_cadence_min=30):
             actions.append(_action("ATTENTION", p["author"], int(num), "cap-hold",
                                    f"#{num} ({p['author']}) held at round {rounds}; drift check, then release or trim", None))
     return actions
+
+
+def _needs_hands(state, name):
+    """An open PR the dev itself must act on: red CI, open threads, or a conflict."""
+    for p in state["prs"].values():
+        if p["owner"] == name and p.get("state") in S.OPEN_PR_STATES and (
+                p.get("checks") == "red" or _waiting_threads(p) > 0
+                or p.get("mergeable") == "CONFLICTING"):
+            return True
+    return False
+
+
+def _pipeline_idle(state, now, actions, me):
+    """Devs sit idle and the planner, who briefs them, has not spoken: nothing else wakes either."""
+    limit = timedelta(hours=PIPELINE_IDLE_HOURS)
+    planners = [n for n, r in state["sessions"].items()
+                if r.get("role") == "planner" and S.is_live(state, n) and n != me]
+    if not planners:
+        return
+    idle = []
+    for n, r in state["sessions"].items():
+        if r.get("role") != "dev" or not S.is_live(state, n) or r["roster_status"] != "idle":
+            continue
+        silent = _age(now, r.get("last_report") or r.get("last_poke"))
+        if silent is not None and silent >= limit and not _needs_hands(state, n):
+            idle.append(n)
+    if not idle:
+        return
+    for pl in planners:
+        row = state["sessions"][pl]
+        silent = _age(now, row.get("last_report") or row.get("last_poke"))
+        if silent is not None and silent >= limit:
+            _escalate(state, now, pl, row, None, "pipeline-idle",
+                      f"{', '.join(sorted(idle))} idle {PIPELINE_IDLE_HOURS}h+ with nothing of their own; "
+                      "brief the next ready issue or report why none is ready", actions)
 
 
 def apply_actions(state, actions, now):
