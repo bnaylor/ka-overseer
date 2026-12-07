@@ -314,11 +314,22 @@ def mark_run_sent(conn, run_id):
 
 
 def merge_attention(items, attention):
-    """The listed items plus a bare stand-in for each attention item no listed item links to."""
+    """The listed items plus a bare stand-in for each attention item no listed item links to.
+
+    An attention item is also covered, and gets no stand-in, when its text names a listed item ("I-123")
+    or when it is an lgtm-wanted row for a PR that already has a listed lgtm item: sessions often post the
+    ask themselves and then report "waiting on the human: I-123", which would otherwise show the human twice."""
     linked = {i.get("attention_id") for i in items if i.get("attention_id")}
+    listed_ids = {i["id"] for i in items if isinstance(i.get("id"), int)}
+    lgtm_prs = {i.get("pr") for i in items if i.get("type") == "lgtm" and i.get("pr")}
     out = list(items)
     for a in attention:
         if a["id"] in linked:
+            continue
+        named = {int(m) for m in re.findall(r"\bI-(\d+)\b", a.get("what") or "")}
+        if named & listed_ids:
+            continue
+        if a.get("kind") == "lgtm-wanted" and a.get("pr") in lgtm_prs:
             continue
         out.append({"id": "A:" + a["id"], "type": "lgtm" if a.get("kind") == "lgtm-wanted" else "notice",
                     "summary": a.get("what"), "session": a.get("session"), "pr": a.get("pr"), "body": "",
