@@ -135,6 +135,25 @@ def test_merge_attention_adds_bare_items():
     assert s["summary"] == "review PR 3348" and s["status"] == "open"
 
 
+def test_merge_attention_skips_rows_naming_a_listed_item():
+    att = [{"id": "planner:waiting-human:-", "kind": "waiting-human", "what": "I-123 (#81 where it lives)",
+            "session": "planner", "pr": 81, "since": NOW},
+           {"id": "dev:waiting-human:-", "kind": "waiting-human", "what": "I-99 is long closed",
+            "session": "dev", "pr": None, "since": NOW}]
+    items = [{"id": 123, "type": "decision", "attention_id": None}]
+    out = inbox.merge_attention(items, att)
+    assert [o["id"] for o in out] == [123, "A:dev:waiting-human:-"]  # I-99 isn't listed, so that row still shows
+
+
+def test_merge_attention_skips_lgtm_rows_for_a_listed_lgtm_pr():
+    att = [{"id": "rm:lgtm-wanted:93", "kind": "lgtm-wanted", "what": "lgtm wanted on #93 (octocat)", "session": "rm",
+            "pr": 93, "since": NOW},
+           {"id": "rm:lgtm-wanted:94", "kind": "lgtm-wanted", "what": "lgtm wanted on #94", "session": "rm",
+            "pr": 94, "since": NOW}]
+    items = [{"id": 75, "type": "lgtm", "pr": 93}]
+    out = inbox.merge_attention(items, att)
+    assert [o["id"] for o in out] == [75, "A:rm:lgtm-wanted:94"]
+
 def test_rev_bumps_on_write(conn):
     r0 = inbox.rev(conn)
     inbox.create_item(conn, ask(), NOW)

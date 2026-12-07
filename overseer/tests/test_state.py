@@ -772,3 +772,22 @@ def test_lgtm_items_survive_a_reload_as_auto(tmp_path: Path):
     S.save_state(s, p)
     again = S.load_state(p)
     assert [i["manual"] for i in again["attention"] if i["kind"] == "lgtm-wanted"] == [False]
+
+
+def test_lgtm_ask_with_authors_reads_every_pr_and_titles_carry_the_author():
+    s = S.empty_state()
+    new = S.apply_report(s, report(
+        "OVERSEER REPORT worker-a\nprs: none\nstatus: waiting-human: lgtm wanted on #10 (octocat), "
+        "#11 (hubot-2), #12 (after #10), #13\n"), T0)
+    assert _lgtm_ids(s) == ["worker-a:lgtm-wanted:10", "worker-a:lgtm-wanted:11",
+                            "worker-a:lgtm-wanted:12", "worker-a:lgtm-wanted:13"]
+    whats = {i["pr"]: i["what"] for i in new if i["kind"] == "lgtm-wanted"}
+    assert whats == {10: "lgtm wanted on #10 (octocat)", 11: "lgtm wanted on #11 (hubot-2)",
+                     12: "lgtm wanted on #12", 13: "lgtm wanted on #13"}
+
+
+def test_authored_lgtm_item_is_still_provably_auto():
+    s = S.empty_state()
+    S.apply_report(s, report("OVERSEER REPORT worker-a\nprs: none\nstatus: waiting-human: lgtm wanted on #10 (octocat)\n"), T0)
+    item = next(i for i in s["attention"] if i["kind"] == "lgtm-wanted")
+    assert S._provably_auto(item, s["sessions"])

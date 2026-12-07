@@ -59,22 +59,33 @@ _ORPHAN_WHAT = re.compile(r"session gone, owns #(\d+)(?:, #\d+)*; reassign\?")
 _CONFLICT_WHAT = re.compile(r"#(\d+) reported by both (\S+) and (\S+); (\S+) now owner")
 # "lgtm wanted on #3, #4" / "approve + lgtm wanted on #5": one standing item per PR, so a session's next ask
 # can't overwrite it.  It clears when the PR merges, closes, or gets the lgtm label.
-_LGTM_ASK = re.compile(r"(?:approve\s*(?:\+|and|&)\s*)?lgtm\s+wanted\s+on\s+((?:#\d+[\s,&]*(?:and\s+)?)+)", re.I)
+# Each PR may carry its author in parentheses, "#12 (octocat)", and a "(after #10)"-style aside is skipped.
+_LGTM_PR = r"#\d+(?:\s*\([^)]*\))?"
+_LGTM_ASK = re.compile(r"(?:approve\s*(?:\+|and|&)\s*)?lgtm\s+wanted\s+on\s+((?:" + _LGTM_PR + r"[\s,&]*(?:and\s+)?)+)", re.I)
+_LGTM_ONE = re.compile(r"#(\d+)(?:\s*\(([^)]*)\))?")
+_AUTHOR = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]*(?:\[bot\])?")
+
+
+def lgtm_ask_authors(*texts):
+    """{PR number: author or None} for every "lgtm wanted on #N[ (author)][, #M ...]" phrase, in order.
+    The parenthesised word counts as an author only when it looks like a GitHub login ("after #10" doesn't)."""
+    out = {}
+    for t in texts:
+        for m in _LGTM_ASK.finditer(t or ""):
+            for n, paren in _LGTM_ONE.findall(m.group(1)):
+                author = paren.strip() if paren and _AUTHOR.fullmatch(paren.strip()) else None
+                if int(n) not in out or (author and not out[int(n)]):
+                    out[int(n)] = author
+    return out
 
 
 def lgtm_asks(*texts):
     """PR numbers named in every "lgtm wanted on #N[, #M]" phrase across the texts, in order, no repeats."""
-    out = []
-    for t in texts:
-        for m in _LGTM_ASK.finditer(t or ""):
-            for n in re.findall(r"#(\d+)", m.group(1)):
-                if int(n) not in out:
-                    out.append(int(n))
-    return out
+    return list(lgtm_ask_authors(*texts))
 
 
-def _lgtm_what(n):
-    return f"lgtm wanted on #{n}"
+def _lgtm_what(n, author=None):
+    return f"lgtm wanted on #{n} ({author})" if author else f"lgtm wanted on #{n}"
 
 
 def _provably_auto(item, sessions):
@@ -92,7 +103,7 @@ def _provably_auto(item, sessions):
         row = sessions[s]
         return row["status"] == "waiting-human" and what == (row["needs"] or "waiting on the human")
     if k == "lgtm-wanted":
-        return what == _lgtm_what(n)
+        return bool(re.fullmatch(rf"lgtm wanted on #{n}(?: \({_AUTHOR.pattern}\))?", what))
     return True                   # sweep touches no other kind
 
 
@@ -256,11 +267,12 @@ def apply_report(state, report, now):
             new.append(item)
     else:
         _clear_kind(state, name, "waiting-human")
-    for n in lgtm_asks(report.get("needs"), report.get("status_detail"), report.get("note")):
+    asks = lgtm_ask_authors(report.get("needs"), report.get("status_detail"), report.get("note"))
+    for n, author in asks.items():
         if snoozed(state, name, "lgtm-wanted", n):
             continue
         pr(state, n)                     # tracked, so the tick reads its labels and state
-        item = add_attention(state, name, "lgtm-wanted", n, _lgtm_what(n), now)
+        item = add_attention(state, name, "lgtm-wanted", n, _lgtm_what(n, author), now)
         if item:
             new.append(item)
     sweep(state, now)
