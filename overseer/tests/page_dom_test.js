@@ -179,7 +179,14 @@ const findText = (root, sel, text) => root.querySelectorAll(sel).find((n) => n.t
 
   // a reply error keeps the typed text and shows the server's error beside the control
   srv.replyStatus = 409; srv.replyBody = {error: "item closed"};
-  findText(li2, "button", "Send reply").click();
+  // on an item with options and none chosen, a text-only send needs a second, visible click
+  const sendReply2 = findText(li2, "button", "Send reply");
+  const nBefore = srv.posts.length;
+  sendReply2.click();
+  await flush();
+  assert.strictEqual(srv.posts.length, nBefore, "first click with no option chosen must not send");
+  assert.ok(sendReply2.classList.contains("armed") && sendReply2.textContent.includes("No option chosen"));
+  sendReply2.click();
   await flush();
   assert.strictEqual(ta2.value, "my draft");
   assert.ok(findText(li2, ".err", "item closed"));
@@ -221,6 +228,16 @@ const findText = (root, sel, text) => root.querySelectorAll(sel).find((n) => n.t
   assert.deepStrictEqual(opt.body, {kind: "option", option: "B", text: "my draft"});
   assert.strictEqual(ta2.value, "", "sent text is cleared on success");
   assert.ok(!findText(li2, "button", "Do B").classList.contains("selected") && sendChoice.disabled);
+  ta2.value = "second thoughts";
+
+  // with an option selected, "Send reply" sends the choice plus the note, never a bare text reply
+  findText(li2, "button", "Do A").click();
+  ta2.value = "100%";
+  const nPosts3 = srv.posts.length;
+  findText(li2, "button", "Send reply").click();
+  await flush();
+  assert.strictEqual(srv.posts.length, nPosts3 + 1);
+  assert.deepStrictEqual(srv.posts.pop().body, {kind: "option", option: "A", text: "100%"});
   ta2.value = "second thoughts";
 
   // each option has a copy button beside it (button text isn't selectable); it copies the option text only
