@@ -151,7 +151,9 @@ const findText = (root, sel, text) => root.querySelectorAll(sel).find((n) => n.t
   srv.listing = listing([i2, i1, bare]);
   Object.assign(srv.details, {"I-1": i1, "I-2": i2, "A:x": bare});
 
-  const ctx = {document, fetch, EventSource, location: {replace() { throw new Error("navigated away"); }},
+  const copied = [];
+  const navigator = {clipboard: {writeText(t) { copied.push(t); return Promise.resolve(); }}};
+  const ctx = {document, fetch, navigator, EventSource, location: {replace() { throw new Error("navigated away"); }},
     setTimeout, clearTimeout, setInterval, clearInterval, console, Date, JSON, Promise, Error};
   vm.createContext(ctx);
   vm.runInContext(fs.readFileSync(process.argv[2], "utf8"), ctx);
@@ -221,6 +223,16 @@ const findText = (root, sel, text) => root.querySelectorAll(sel).find((n) => n.t
   assert.ok(!findText(li2, "button", "Do B").classList.contains("selected") && sendChoice.disabled);
   ta2.value = "second thoughts";
 
+  // each option has a copy button beside it (button text isn't selectable); it copies the option text only
+  const copyBtns = li2.querySelectorAll("button").filter((n) => n.classList.contains("copy"));
+  assert.strictEqual(copyBtns.length, 2);
+  const nPosts2 = srv.posts.length;
+  copyBtns[1].click();
+  await flush();
+  assert.deepStrictEqual(copied, ["Do B"]);
+  assert.strictEqual(srv.posts.length, nPosts2, "copy must not send");
+  assert.ok(!findText(li2, "button", "Do B").classList.contains("selected"), "copy must not select");
+
   // Veto needs a second, visible confirm click
   const li1 = row("I-1");
   const vetoBtn = findText(li1, "button", "Veto");
@@ -255,7 +267,8 @@ const findText = (root, sel, text) => root.querySelectorAll(sel).find((n) => n.t
   assert.strictEqual(row("I-2"), li2);
   assert.ok(li2.classList.contains("gone") && head(li2).textContent.includes("closed by the Overseer"));
   assert.strictEqual(ta2.value, "second thoughts");
-  assert.ok(li2.querySelectorAll("button").every((b) => b.disabled || b.textContent === "Dismiss"));
+  assert.ok(li2.querySelectorAll("button").every((b) => b.disabled || b.textContent === "Dismiss"
+    || b.classList.contains("copy")), "only Dismiss and copy stay usable on a closed item");
   assert.strictEqual(row("I-1"), undefined);
 
   // a reply to a bare attention item makes a real item: same row, still open where it was

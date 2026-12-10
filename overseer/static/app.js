@@ -32,6 +32,33 @@
     return b;
   }
 
+  // Copies text to the clipboard. navigator.clipboard needs a secure context, so plain http falls back to
+  // a hidden textarea and execCommand.
+  function copyText(text) {
+    const nav = typeof navigator !== "undefined" ? navigator : null;
+    if (nav && nav.clipboard && nav.clipboard.writeText) return nav.clipboard.writeText(text);
+    const ta = el("textarea", {"aria-hidden": "true", class: "copybuf"});
+    ta.value = text;
+    document.body.append(ta);
+    ta.select();
+    try {
+      return document.execCommand("copy") ? Promise.resolve() : Promise.reject(new Error("copy refused"));
+    } catch (e) {
+      return Promise.reject(e);
+    } finally {
+      ta.remove();
+    }
+  }
+
+  function copyButton(text) {
+    const b = el("button", {type: "button", class: "small copy", title: "Copy text", "aria-label": "Copy text"}, "⧉");
+    b.addEventListener("click", () => {
+      copyText(text).then(() => { b.textContent = "✓"; }, () => { b.textContent = "✗"; })
+        .then(() => setTimeout(() => { b.textContent = "⧉"; }, 1500));
+    });
+    return b;
+  }
+
   function spinner(label) {
     return el("p", {class: "loading"}, el("span", {class: "spin", "aria-hidden": "true"}), " ", label);
   }
@@ -590,7 +617,8 @@
         el("span", {class: "badge sel"}, "✓ selected"));
       b.addEventListener("click", () => select(o.label));
       buttons.push([b, o.label]);
-      box.append(control(r, b, () => !r.data.tampered));
+      // Text inside a <button> can't be selected, so each option gets a copy button beside it.
+      box.append(el("div", {class: "optrow"}, control(r, b, () => !r.data.tampered), copyButton(String(o.text))));
     }
     if (d.recommended && d.recommended_why) {
       box.append(el("p", {class: "why"}, el("strong", null, "Why " + d.recommended + ": "), String(d.recommended_why)));
