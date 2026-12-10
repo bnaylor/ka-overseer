@@ -640,7 +640,28 @@
       r.ta.value = r.keepText;
       r.keepText = "";
     }
-    const send = button("Send reply", "primary", () => sendReply(r, {kind: "text", text: r.ta.value}, err, "Reply sent"));
+    // With an option selected, "Send reply" (or Cmd/Ctrl+Enter) sends the choice with this text as its note:
+    // a text-only send used to drop the selection, so the answer arrived with no option attached.
+    // On an item with options and none selected, a text-only send needs a second click: the recommended
+    // option's badge can read as a selection, and a bare note then reaches the Overseer with no choice.
+    const hasOptions = (r.data.options || []).length > 0;
+    let armTimer = null;
+    const disarm = () => { clearTimeout(armTimer); send.classList.remove("armed"); send.textContent = "Send reply"; };
+    const send = button("Send reply", "primary", () => {
+      if (r.selected != null) {
+        disarm();
+        sendReply(r, {kind: "option", option: r.selected, text: noteOf(r)}, err, "Chose " + r.selected);
+        return;
+      }
+      if (hasOptions && !send.classList.contains("armed")) {
+        send.classList.add("armed");
+        send.textContent = "No option chosen: click again to send text only";
+        armTimer = setTimeout(disarm, 6000);
+        return;
+      }
+      disarm();
+      sendReply(r, {kind: "text", text: r.ta.value}, err, "Reply sent");
+    });
     r.ta.addEventListener("keydown", (ev) => {
       if (ev.key === "Enter" && (ev.metaKey || ev.ctrlKey)) {
         ev.preventDefault();
