@@ -88,8 +88,10 @@ def compute_actions(state, now, default_cadence_min=30):
                                   and S.parse_iso(p["last_activity"]) > S.parse_iso(anchor))
             if pinged_this_pass:
                 continue
+            # a snoozed red must not end the chain: the stall check below still has to see a silent owner
             if p.get("checks") == "red" and not p.get("draft") and moved is not None and moved >= timedelta(hours=RED_HOURS) \
-                    and silent is not None and silent >= timedelta(hours=RED_HOURS):
+                    and silent is not None and silent >= timedelta(hours=RED_HOURS) \
+                    and not S.snoozed(state, name, "red", num):
                 _escalate(state, now, name, row, num, "red", f"#{num} red for over {RED_HOURS}h, owner silent", actions)
                 pinged_this_pass = True
             elif p.get("mergeable") == "CONFLICTING" and not p.get("draft") and silent is not None \

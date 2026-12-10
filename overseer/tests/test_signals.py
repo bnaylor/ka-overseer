@@ -210,6 +210,16 @@ def test_snoozed_red_stays_quiet_until_the_head_changes():
     assert S.attention_id("worker-1", "red", 5) not in s.get("snoozed", {})
 
 
+def test_snoozed_red_does_not_hide_a_silent_owner():
+    # a red snoozed as stale used to end the check chain, so hours of owner silence after the PR moved never pinged
+    s = base()
+    s["prs"]["5"].update(checks="red", head="aaaaaaaa", last_activity="2026-10-01T18:05:00Z")   # moved after the report
+    S.snooze(s, "worker-1", "red", 5)
+    acts = X.compute_actions(s, T_PLUS_3H)
+    assert [a for a in acts if a["kind"] == "red"] == []
+    assert [a for a in acts if a["kind"] == "stalled" and a["pr"] == 5]
+
+
 def test_snoozed_no_reviewer_advice_stays_quiet():
     s = base()
     s["prs"]["5"].update(reviewers=[], last_activity=T0, head="aaaaaaaa")
