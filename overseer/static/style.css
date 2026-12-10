@@ -39,7 +39,23 @@ main{max-width:1040px;margin:0 auto;padding:4px 24px 60px}
 .item{margin:0 0 6px;border-radius:6px;border-left:4px solid var(--muted);background:var(--tint);
   transition:box-shadow .6s,opacity .3s}
 .item.waiting{background:var(--band);border-left-color:var(--critical)}
-.item.answered{color:var(--ink2)}
+/* Per-type colour: border, row tint and marker. Every open item is "waiting", so the type colour wins the
+   border and tint; the marker word and icon still name the type, so colour is never the only signal. */
+:root{--c-decision:#2f6fb3;--b-decision:#e8f0fa;--c-lgtm:#2e8b57;--b-lgtm:#e7f4ec;--c-command:#7a4fb5;--b-command:#f0eafa;
+--c-veto:#b0731a;--b-veto:#fbf1e2;--c-notice:#3d8a94;--b-notice:#e6f3f4}
+@media(prefers-color-scheme:dark){:root{--c-decision:#6fa3e0;--b-decision:#1d2836;--c-lgtm:#5fc08a;--b-lgtm:#1c2b22;
+--c-command:#a985e0;--b-command:#29213a;--c-veto:#e0a24a;--b-veto:#33281a;--c-notice:#6cbcc6;--b-notice:#1c2c2e}}
+.item.t-decision{border-left-color:var(--c-decision);background:var(--b-decision)}
+.item.t-lgtm{border-left-color:var(--c-lgtm);background:var(--b-lgtm)}
+.item.t-command{border-left-color:var(--c-command);background:var(--b-command)}
+.item.t-veto{border-left-color:var(--c-veto);background:var(--b-veto)}
+.item.t-notice{border-left-color:var(--c-notice);background:var(--b-notice)}
+.item.t-decision .marker{color:var(--c-decision)}
+.item.t-lgtm .marker{color:var(--c-lgtm)}
+.item.t-command .marker{color:var(--c-command)}
+.item.t-veto .marker{color:var(--c-veto)}
+.item.t-notice .marker{color:var(--c-notice)}
+.item.answered{color:var(--ink2);background:var(--tint)}
 .item.answered .summary{font-weight:400}
 .item.fresh{box-shadow:0 0 0 2px var(--warn)}
 .item.gone{opacity:.75;border-left-style:dashed}
@@ -48,7 +64,7 @@ main{max-width:1040px;margin:0 auto;padding:4px 24px 60px}
 .chev{color:var(--muted);transition:transform .15s;display:inline-block;width:.8em}
 .expanded .chev{transform:rotate(90deg)}
 .marker{flex:none;font-size:11px;text-transform:uppercase;letter-spacing:.05em;color:var(--ink2);min-width:7.5em}
-.waiting .marker{color:var(--critical);font-weight:600}
+.waiting .marker{font-weight:600}
 .iid{flex:none;font-family:var(--mono);font-size:12px;color:var(--muted)}
 .summary{flex:1 1 auto;min-width:0;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .expanded .summary{white-space:normal}
