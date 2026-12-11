@@ -229,7 +229,7 @@ class App:
         v = dict(item)
         v.update(copy.deepcopy(self.shown(item)))  # a copy: nothing the caller does reaches the snapshot
         v["tampered"] = self.tampered(item)
-        v["body_html"] = md.render(v["body"])
+        v["body_html"] = md.render(v["body"], self.cfg.get("repo"))
         if item.get("bare"):
             return v
         v["id"] = inbox.display_id(item["id"])

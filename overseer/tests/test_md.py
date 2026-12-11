@@ -45,3 +45,17 @@ def test_md_code_span_protects_content():
 def test_md_empty():
     assert md.render("") == ""
     assert md.render(None) == ""
+
+
+def test_md_links_issue_refs_with_repo():
+    out = md.render("see #9191 and (#12).", "o/r")
+    assert '<a href="https://github.com/o/r/issues/9191" rel="noopener noreferrer" target="_blank">#9191</a>' in out
+    assert 'issues/12"' in out
+    assert "<a" not in md.render("see #9191")  # no repo, no links
+
+
+def test_md_issue_refs_skip_code_links_entities_and_words():
+    out = md.render("`#1` [x #2](https://e.com/#3) it's a#4 &amp; e.com/#5", "o/r")
+    assert "issues/" not in out
+    assert "<code>#1</code>" in out
+    assert "<a" not in md.render("#7", "bad repo<")
