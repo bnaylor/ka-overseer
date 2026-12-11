@@ -154,6 +154,22 @@ def test_merge_attention_skips_lgtm_rows_for_a_listed_lgtm_pr():
     out = inbox.merge_attention(items, att)
     assert [o["id"] for o in out] == [75, "A:rm:lgtm-wanted:94"]
 
+def test_merge_attention_skips_waiting_rows_for_a_session_with_an_open_item():
+    att = [{"id": "w3:waiting-human:-", "kind": "waiting-human", "what": "screenshots please", "session": "w3",
+            "pr": 22, "since": NOW},
+           {"id": "w4:waiting-human:-", "kind": "waiting-human", "what": "a question", "session": "w4",
+            "pr": None, "since": NOW},
+           {"id": "w5:waiting-human:-", "kind": "waiting-human", "what": "a new question", "session": "w5",
+            "pr": None, "since": NOW},
+           {"id": "w3:red:22", "kind": "red", "what": "red", "session": "w3", "pr": 22, "since": NOW}]
+    items = [{"id": 70, "type": "notice", "session": "w3", "status": "open"},
+             {"id": 71, "type": "decision", "session": "w5", "status": "answered"}]
+    out = inbox.merge_attention(items, att)
+    # w3's wait is covered by its open item; w4 has none; w5's only item is answered, so a new wait still
+    # shows; other kinds for w3 are untouched
+    assert [o["id"] for o in out] == [70, 71, "A:w4:waiting-human:-", "A:w5:waiting-human:-", "A:w3:red:22"]
+
+
 def test_rev_bumps_on_write(conn):
     r0 = inbox.rev(conn)
     inbox.create_item(conn, ask(), NOW)
