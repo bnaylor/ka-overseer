@@ -344,7 +344,7 @@ const findText = (root, sel, text) => root.querySelectorAll(sel).find((n) => n.t
   assert.ok(findText(liBare, "button", "Run"));
 
   // lgtm: warnings make Approve ask twice; it sends the full head shown
-  const lg = item("I-5", {type: "lgtm", options: [], recommended: null, pr: 77});
+  const lg = item("I-5", {type: "lgtm", options: [], recommended: null, pr: 77, summary: "lgtm wanted on #77 (some-author)"});
   srv.details["I-5"] = lg;
   srv.lgtm = {view: {number: 77, title: "T <i>", url: "https://github.com/o/r/pull/77", author: "a", additions: 1,
     deletions: 2, changed_files: 3, state: "OPEN", draft: false, mergeable: "MERGEABLE", merge_state: "CLEAN",
@@ -355,6 +355,10 @@ const findText = (root, sel, text) => root.querySelectorAll(sel).find((n) => n.t
   sources[0].emit("rev", "6");
   await flush();
   const li5 = row("I-5");
+  // the PR author in an lgtm summary is emphasised, text otherwise unchanged
+  const authorSpan = li5.querySelectorAll("span").find((n) => n.classList.contains("author"));
+  assert.ok(authorSpan && authorSpan.textContent === "some-author", "lgtm summary author is wrapped for emphasis");
+  assert.ok(head(li5).textContent.includes("lgtm wanted on #77 (some-author)"));
   head(li5).click();
   await flush();
   assert.ok(findText(li5, "li", "⚠ draft"));
