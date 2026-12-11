@@ -102,6 +102,9 @@ button.small{font-size:12px;padding:2px 8px}
 
 .options{margin-top:6px}
 .option{display:flex;align-items:baseline;gap:10px;width:100%;max-width:76ch;margin:0 0 6px;padding:8px 12px;text-align:left}
+/* PR author in lgtm items: bold and in the lgtm colour so whose PR it is stands out */
+.author{font-weight:700;color:var(--c-lgtm)}
+.item.answered .author{color:inherit}
 .optrow{display:flex;align-items:flex-start;gap:6px;max-width:calc(76ch + 40px)}
 .optrow .option{flex:1 1 auto}
 .optrow .copy{flex:none;margin-top:6px;color:var(--ink2)}

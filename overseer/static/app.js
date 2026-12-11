@@ -32,6 +32,17 @@
     return b;
   }
 
+  // An lgtm item's summary names the PR author in parentheses ("lgtm wanted on #N (author)" or
+  // "lgtm #N (author): ..."); the author is emphasised so whose PR it is reads at a glance.
+  const AUTHOR_IN_SUMMARY = /\(([A-Za-z0-9][A-Za-z0-9-]{0,38})\)/;
+  function setSummary(node, it) {
+    const text = it.summary || "(no summary)";
+    const m = it.type === "lgtm" ? AUTHOR_IN_SUMMARY.exec(text) : null;
+    if (!m) { node.textContent = text; return; }
+    node.replaceChildren(text.slice(0, m.index) + "(", el("span", {class: "author"}, m[1]),
+      ")" + text.slice(m.index + m[0].length));
+  }
+
   // Copies text to the clipboard. navigator.clipboard needs a secure context, so plain http falls back to
   // a hidden textarea and execCommand.
   function copyText(text) {
@@ -385,7 +396,7 @@
     h.marker.textContent = icon + " " + word;
     h.iid.textContent = it.bare ? "auto" : String(it.id);
     h.iid.title = it.bare ? "raised automatically from state.json" : "";
-    h.summary.textContent = it.summary || "(no summary)";
+    setSummary(h.summary, it);
     h.session.textContent = it.session || "";
     const url = prUrl(it.pr);
     h.pr.hidden = !url;
@@ -935,8 +946,8 @@
     const title = el("p", {class: "pr-title"});
     const link = /^https:\/\/github\.com\//.test(String(v.url || "")) ? el("a", {href: v.url, target: "_blank", rel: "noopener noreferrer"}) : el("span");
     link.textContent = "#" + v.number + " " + (v.title || "");
-    title.append(link, " ", el("span", {class: "muted"},
-      "by " + v.author + "   +" + v.additions + "/−" + v.deletions + ", " + v.changed_files + " files"));
+    title.append(link, " ", el("span", {class: "muted"}, "by "), el("span", {class: "author"}, String(v.author || "")),
+      el("span", {class: "muted"}, "   +" + v.additions + "/−" + v.deletions + ", " + v.changed_files + " files"));
     const line = (...kids) => el("p", {class: "fact"}, ...kids);
     const facts = [title,
       line("state " + v.state + (v.draft ? " (draft)" : "") + " · mergeable " + v.mergeable + " · " + v.merge_state +
