@@ -38,9 +38,30 @@
   function setSummary(node, it) {
     const text = it.summary || "(no summary)";
     const m = it.type === "lgtm" ? AUTHOR_IN_SUMMARY.exec(text) : null;
-    if (!m) { node.textContent = text; return; }
-    node.replaceChildren(text.slice(0, m.index) + "(", el("span", {class: "author"}, m[1]),
-      ")" + text.slice(m.index + m[0].length));
+    if (!m) { node.replaceChildren(...refNodes(text)); return; }
+    node.replaceChildren(...refNodes(text.slice(0, m.index) + "("), el("span", {class: "author"}, m[1]),
+      ...refNodes(")" + text.slice(m.index + m[0].length)));
+  }
+
+  // Splits text into text nodes and <a> links for each bare #N (same rule as md.py: not after a word
+  // char, '&' or '/'). Links stop click propagation so a link in a row head doesn't toggle the row.
+  const REF = /(^|[^\w&/])#(\d{1,7})\b/g;
+  function refNodes(text) {
+    const out = [];
+    let last = 0, m;
+    REF.lastIndex = 0;
+    while ((m = REF.exec(text))) {
+      const url = prUrl(m[2]);
+      if (!url) continue;
+      const at = m.index + m[1].length;
+      if (at > last) out.push(text.slice(last, at));
+      const a = el("a", {href: url, class: "ref", target: "_blank", rel: "noopener noreferrer"}, "#" + m[2]);
+      a.addEventListener("click", (ev) => ev.stopPropagation());
+      out.push(a);
+      last = at + 1 + m[2].length;
+    }
+    if (last < text.length) out.push(text.slice(last));
+    return out;
   }
 
   // Copies text to the clipboard. navigator.clipboard needs a secure context, so plain http falls back to
@@ -632,7 +653,7 @@
       box.append(el("div", {class: "optrow"}, control(r, b, () => !r.data.tampered), copyButton(String(o.text))));
     }
     if (d.recommended && d.recommended_why) {
-      box.append(el("p", {class: "why"}, el("strong", null, "Why " + d.recommended + ": "), String(d.recommended_why)));
+      box.append(el("p", {class: "why"}, el("strong", null, "Why " + d.recommended + ": "), ...refNodes(String(d.recommended_why))));
     }
     const send = button("Send choice", "primary", () => {
       const label = r.selected;

@@ -359,6 +359,10 @@ const findText = (root, sel, text) => root.querySelectorAll(sel).find((n) => n.t
   const authorSpan = li5.querySelectorAll("span").find((n) => n.classList.contains("author"));
   assert.ok(authorSpan && authorSpan.textContent === "some-author", "lgtm summary author is wrapped for emphasis");
   assert.ok(head(li5).textContent.includes("lgtm wanted on #77 (some-author)"));
+  // a bare #N in a summary is a link to the repo's PR, and clicking it doesn't toggle the row
+  const ref = li5.querySelectorAll("a").find((n) => n.classList.contains("ref"));
+  assert.ok(ref && ref.getAttribute("href") === "https://github.com/o/r/pull/77" && ref.textContent === "#77",
+    "summary #N is linked");
   head(li5).click();
   await flush();
   assert.ok(findText(li5, "li", "⚠ draft"));
