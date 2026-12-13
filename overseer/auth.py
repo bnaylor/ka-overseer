@@ -98,8 +98,12 @@ class RateLimit:
         self._fails = []
 
 
-def host_ok(host, port):
-    return host in (f"localhost:{port}", f"127.0.0.1:{port}")
+def host_ok(host):
+    # The name is what stops DNS rebinding; the port is ignored so an ssh tunnel on another local port works.
+    name, sep, port = (host or "").partition(":")
+    if sep and not port.isdigit():
+        return False
+    return name in ("localhost", "127.0.0.1")
 
 
 def cookie_header(sid):

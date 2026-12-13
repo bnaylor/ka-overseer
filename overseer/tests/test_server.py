@@ -139,12 +139,14 @@ def test_login_flow(srv):
 
 def test_bad_host_403(srv):
     h = srv.login()
-    for host in ("evil.com", "localhost:9999", "localhost"):
+    for host in ("evil.com", f"evil.com:{PORT}", "localhost.evil.com", "localhost:x"):
         assert srv.request("GET", "/api/items", headers={**h, "Host": host})[0] == 403
         assert srv.request("GET", "/login", headers={"Host": host})[0] == 403
         assert srv.request("POST", "/api/login", {"password": "pw"}, headers={"Host": host})[0] == 403
         assert srv.request("POST", "/internal/verify", {"reply": {}, "sig": ""}, headers={"Host": host})[0] == 403
-    assert srv.request("GET", "/api/items", headers={**h, "Host": f"127.0.0.1:{PORT}"})[0] == 200
+    # any port: an ssh tunnel forwards a different local port to this one
+    for host in (f"127.0.0.1:{PORT}", "localhost:9999", "localhost"):
+        assert srv.request("GET", "/api/items", headers={**h, "Host": host})[0] == 200
 
 
 def test_post_without_csrf_403(srv):
