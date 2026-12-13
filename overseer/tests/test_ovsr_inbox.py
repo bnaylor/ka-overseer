@@ -307,6 +307,20 @@ def test_close_overtaken_leaves_attention_alone(tmp_path, monkeypatch):
     assert aid in {i["id"] for i in S.load_state(Path(d) / "state.json")["attention"]}
 
 
+def test_closing_one_of_two_asks_on_a_shared_attention_id_keeps_the_other_open(tmp_path, monkeypatch):
+    d = setup(tmp_path, monkeypatch)
+    aid = "worker-54:waiting-human:-"
+    run(d, ["report"], monkeypatch, REPORT)
+    run(d, ["ask"], monkeypatch, dict(ASK, attention_id=aid))
+    run(d, ["ask"], monkeypatch, dict(ASK, attention_id=aid, summary="a second question from the same session"))
+    assert run(d, ["close", "I-1", "done"], monkeypatch) == 0
+    assert aid in {i["id"] for i in S.load_state(Path(d) / "state.json")["attention"]}
+    run(d, ["report"], monkeypatch, REPORT)     # any later write syncs the inbox
+    assert inbox.get_item(conn_for(d), 2)["status"] != "closed"
+    assert run(d, ["close", "I-2", "done"], monkeypatch) == 0
+    assert aid not in {i["id"] for i in S.load_state(Path(d) / "state.json")["attention"]}
+
+
 def test_close_validates_reason_and_says_why(tmp_path, monkeypatch, capsys):
     d = setup(tmp_path, monkeypatch)
     run(d, ["ask"], monkeypatch, ASK)
