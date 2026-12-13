@@ -64,12 +64,18 @@ def test_ratelimit_blocks_after_5():
 
 
 def test_host_ok():
-    assert auth.host_ok("localhost:8787", 8787)
-    assert auth.host_ok("127.0.0.1:8787", 8787)
-    assert not auth.host_ok("evil.com:8787", 8787)
-    assert not auth.host_ok("localhost:9999", 8787)
-    assert not auth.host_ok("localhost", 8787)
-    assert not auth.host_ok(None, 8787)
+    assert auth.host_ok("localhost:8787")
+    assert auth.host_ok("127.0.0.1:8787")
+    # an ssh tunnel on another local port
+    assert auth.host_ok("localhost:8788")
+    assert auth.host_ok("localhost")
+    assert not auth.host_ok("evil.com:8787")
+    assert not auth.host_ok("evil.com")
+    assert not auth.host_ok("localhost.evil.com:8787")
+    assert not auth.host_ok("evil.com:localhost")
+    assert not auth.host_ok("localhost:x")
+    assert not auth.host_ok("")
+    assert not auth.host_ok(None)
 
 
 def test_cookie_flags():

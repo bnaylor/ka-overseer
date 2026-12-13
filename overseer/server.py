@@ -721,7 +721,7 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _dispatch(self, method):
         self._raw = self._read_raw() if method == "POST" else b""
-        if not auth.host_ok(self.headers.get("Host"), self.app.port):
+        if not auth.host_ok(self.headers.get("Host")):
             return self._json(403, {"error": "bad host"})
         path = urllib.parse.urlsplit(self.path).path
         self.session_csrf = None
