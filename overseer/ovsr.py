@@ -589,12 +589,15 @@ def cmd_close(p, a):
         if not I.close_item(conn, n, a.reason, S.now_iso()):
             print(f"already closed: {I.display_id(n)} ({item.get('closed_reason') or 'closed'})", file=sys.stderr)
             return 1
+        aid = item.get("attention_id")
+        # Two asks from one session share its waiting attention id. Clearing it while another ask
+        # still stands on it makes the next sync close that one as overtaken, unanswered.
+        shared = bool(aid) and any(o.get("attention_id") == aid for o in I.list_items(conn))
     finally:
         conn.close()
     # Closing the ask settles the attention item it stands for, or the bare item would reappear in the inbox.
     # overtaken means the attention item is already gone.
-    aid = item.get("attention_id")
-    if aid and a.reason != "overtaken":
+    if aid and a.reason != "overtaken" and not shared:
         state = _load(p)
         if S.clear_attention(state, aid):
             _finish(p, state)
