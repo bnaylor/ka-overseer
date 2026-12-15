@@ -35,7 +35,7 @@ OVERSEER REPORT <your-session-name>
 role: pr-minder|bug-minder|review-minder|planner|task | theme: <topic> | driver: loop/<N>m|goal|manual | mode: auto|other
 prs: #<n> round <gating rounds> <k>-threads hold|no-hold <free text>; #<n> ...   (or: none)
 status: working | waiting-human: <the question, one line> | waiting-review | idle
-rules: <highest rule number you have read in docs/rules.md>
+rules: <the version of docs/rules.md you have applied: its "Version:" line>
 note: <optional, one line>
 ```
 
@@ -71,7 +71,7 @@ An owner listed there is authoritative; do not adopt that PR. A PR with no owner
 | --- | --- | --- |
 | `INTRO` | the Overseer introducing itself | reply with a report |
 | `PING` | it wants a report | reply with a report |
-| `RULE n: ...` | a new numbered rule | read it, apply it, reply with a report whose `rules:` is at least n |
+| `RULE vN: ...` | the rules moved to version N | apply the listed changes, or reread the whole file when it says so; reply with a report whose `rules:` is N |
 | `STOP <reason>` | rule enforcement | stop that activity now; reply with a report saying where you stopped |
 | `ADVICE ...` | a suggestion | take it or decline with a reason |
 | `ASSIGN #n ...` | you now own PR n | adopt it; reply with a report listing it |
@@ -103,6 +103,7 @@ it when you cannot.
 
 ## Current rules
 
-Read `docs/rules.md` for the live list. At the time of writing it had nine rules; the
-round cap is six and a clean round with only Medium-or-lower findings needs no further
+Read `docs/rules.md` for the live list. Rules keep their numbers; an edited rule is changed in
+place and the file's version goes up, and a RULE message tells you what changed. At the time
+of writing the round cap is six and a clean round with only Medium-or-lower findings needs no further
 `/review`.

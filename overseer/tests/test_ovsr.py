@@ -70,10 +70,72 @@ def test_tick_notifies_new_attention_once(tmp_path, monkeypatch, capsys):
 
 def test_rule_appends_and_bumps_version(tmp_path, monkeypatch, capsys):
     d = setup(tmp_path, monkeypatch)
-    assert ovsr.main(["--dir", d, "rule", "No pushes after 5pm Friday."]) == 0
-    assert capsys.readouterr().out.strip() == "RULE 3: No pushes after 5pm Friday."
-    assert (Path(d).parent / "docs" / "rules.md").read_text().rstrip().endswith("3. No pushes after 5pm Friday.")
+    assert ovsr.main(["--dir", d, "rule", "No pushes after 5pm Friday."]) == 0      # old spelling of add
+    assert capsys.readouterr().out.startswith("RULES v3: new rule 3: No pushes after 5pm Friday.")
+    text = (Path(d).parent / "docs" / "rules.md").read_text()
+    assert "\n3. No pushes after 5pm Friday.\n" in text and "## Changelog" in text
     assert S.load_state(Path(d) / "state.json")["rules_version"] == 3
+
+
+def test_rule_edit_retire_and_errors(tmp_path, monkeypatch, capsys):
+    d = setup(tmp_path, monkeypatch)
+    rules = Path(d).parent / "docs" / "rules.md"
+    assert ovsr.main(["--dir", d, "rule", "edit", "1", "one, revised"]) == 0
+    assert ovsr.main(["--dir", d, "rule", "retire", "2", "enforced by CI"]) == 0
+    text = rules.read_text()
+    assert "1. one, revised" in text and "2. two" not in text
+    assert S.load_state(Path(d) / "state.json")["rules_version"] == 4
+    assert ovsr.main(["--dir", d, "rule", "edit", "9", "x"]) == 1
+    assert ovsr.main(["--dir", d, "rule", "edit", "1"]) == 2
+    capsys.readouterr()
+    assert ovsr.main(["--dir", d, "rule", "show", "3"]) == 0
+    assert "rule 2 retired: enforced by CI" in capsys.readouterr().out
+    bad = tmp_path / "bold.md"
+    bad.write_text("# Overseer rules\n\n**1. First.** one\n")
+    before = rules.read_text()
+    assert ovsr.main(["--dir", d, "rule", "reset", str(bad), "bad shape"]) == 2
+    assert rules.read_text() == before                                  # nothing written
+    assert ovsr.main(["--dir", d, "rule", "add", "show"]) == 0           # a rule whose text is a verb
+    assert "\n3. show\n" in rules.read_text()
+
+
+def _report(monkeypatch, d, name, rules_line):
+    monkeypatch.setattr("sys.stdin", io.StringIO(f"OVERSEER REPORT {name}\nstatus: working\n{rules_line}"))
+    assert ovsr.main(["--dir", d, "report"]) == 0
+
+
+def test_tick_sends_each_session_behind_the_rules_its_changes_once(tmp_path, monkeypatch, capsys):
+    d = setup(tmp_path, monkeypatch)
+    _report(monkeypatch, d, "worker-1", "rules: 2\n")
+    _report(monkeypatch, d, "worker-2", "rules: 1\n")
+    _report(monkeypatch, d, "worker-3", "")
+    ovsr.main(["--dir", d, "rule", "edit", "2", "two, revised"])                     # v3
+    capsys.readouterr()
+    ovsr.main(["--dir", d, "tick", "--no-gh", "--session", "overseer-x"])
+    rule = {x["session"]: x["reason"] for x in json.loads(capsys.readouterr().out)["actions"] if x["type"] == "RULE"}
+    assert set(rule) == {"worker-1", "worker-2", "worker-3"}                          # not the Overseer itself
+    assert rule["worker-1"].startswith("RULE v3: apply these changes") and "rule 2 now reads: two, revised" in rule["worker-1"]
+    assert "Reread" in rule["worker-2"] and "Reread" in rule["worker-3"]              # behind the changelog / never acked
+    ovsr.main(["--dir", d, "tick", "--no-gh", "--session", "overseer-x"])
+    assert not [x for x in json.loads(capsys.readouterr().out)["actions"] if x["type"] == "RULE"]   # once per version
+    _report(monkeypatch, d, "worker-1", "rules: 3\n")
+    ovsr.main(["--dir", d, "rule", "add", "four"])                                    # v4
+    capsys.readouterr()
+    ovsr.main(["--dir", d, "tick", "--no-gh", "--session", "overseer-x"])
+    rule = {x["session"]: x["reason"] for x in json.loads(capsys.readouterr().out)["actions"] if x["type"] == "RULE"}
+    assert rule["worker-1"].startswith("RULE v4:") and "v3:" not in rule["worker-1"]
+
+
+def test_tick_after_a_reset_asks_everyone_to_reread(tmp_path, monkeypatch, capsys):
+    d = setup(tmp_path, monkeypatch)
+    _report(monkeypatch, d, "worker-1", "rules: 2\n")
+    draft = tmp_path / "draft.md"
+    draft.write_text("# Overseer rules\n\n## Rules\n\n1. alpha\n2. beta\n3. gamma\n")
+    assert ovsr.main(["--dir", d, "rule", "reset", str(draft), "consolidated"]) == 0
+    capsys.readouterr()
+    ovsr.main(["--dir", d, "tick", "--no-gh", "--session", "overseer-x"])
+    rule = [x for x in json.loads(capsys.readouterr().out)["actions"] if x["type"] == "RULE"]
+    assert len(rule) == 1 and rule[0]["reason"].startswith("RULE v3: the rules changed. Reread")
 
 
 def test_assign_sets_owner_and_prints_message(tmp_path, monkeypatch, capsys):
