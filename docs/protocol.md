@@ -43,7 +43,7 @@ Each starts with a fixed first word.
 | --- | --- | --- |
 | `INTRO` | who the Overseer is, path to the skill, request for a report | a report |
 | `PING` | request a report | a report |
-| `RULE n: <text>` | a new or changed rule | a report whose `rules:` line is `n` or higher |
+| `RULE vN: <changes>` | the rules file moved to version N: either the changes since your version, or "reread the file in full" | apply them (or reread), then a report whose `rules:` line is `N` |
 | `STOP <reason>` | rule enforcement: halt the named activity | a report describing where you stopped |
 | `ADVICE <text>` | a suggestion; may be declined with a reason | optional reply |
 | `ASSIGN #<pr> <hazards>` | take ownership of this PR | a report listing the PR |
@@ -62,7 +62,8 @@ clearance criterion.
   anything else is kept as free text.
 - `status:` is one of `working`, `waiting-human`, `waiting-review`, `idle`. For
   `waiting-human` put the question after a second colon on the same line.
-- `rules:` is the highest rule number you have read in `docs/rules.md`.
+- `rules:` is the version of `docs/rules.md` you have applied (its `Version:` line). A file
+  without one is from before versioning: there it is the highest rule number.
 - `prs:` lists only PRs you own and drive. PRs you merely track, review, or observe go in
   `note:`. A line that starts with `none` owns nothing, whatever follows.
 - Say `no-hold` explicitly once a hold is lifted; a bare mention of the word `hold` reads

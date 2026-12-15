@@ -1,7 +1,9 @@
 # Overseer rules
 
-Numbered, stable. Changes append. A changed rule gets a new number and the old one is
-struck through. Sessions acknowledge by sending `rules: N` in a report.
+Numbered and versioned. A rule keeps its number for life: an edit changes it in place, a
+retired number is never reused, and every change bumps the version below and adds a line to
+the changelog at the end. The Overseer sends each session the changes since the version it
+last acknowledged. Sessions acknowledge by sending `rules: <version>` in a report.
 
 ## Rules
 

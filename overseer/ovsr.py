@@ -12,6 +12,7 @@ import drift as D
 import gh_snapshot as G
 import inbox as I
 import render as V
+import rules as R
 import signals as X
 import state as S
 import worktrees as W
@@ -33,7 +34,7 @@ OVERSEER REPORT <your-session-name>
 role: planner|dev|pr-minder|review-minder|task | theme: <topic> | driver: loop/<N>m|goal|manual | mode: auto|other
 prs: {prs_shape}; ...   (or: none)
 status: working|waiting-human: <question>|waiting-review|idle
-rules: <highest rule number you have read>
+rules: <the version on the Version: line of the rules file>
 From now on send me that report whenever your status or PR list changes, BEFORE you ask {human} anything (status waiting-human), before you stop a loop, and when I PING you."""
 
 
@@ -71,9 +72,31 @@ class Paths:
         self.html = self.dir / "dashboard.html"
 
 
+def _rules_text(p):
+    return p.rules.read_text() if p.rules.exists() else ""
+
+
 def _rules_in_file(p):
-    text = p.rules.read_text() if p.rules.exists() else ""
-    return max((int(m) for m in re.findall(r"^(?:~~)?(\d+)\. ", text, re.M)), default=0)
+    return R.info(_rules_text(p))["version"]
+
+
+def _rule_actions(p, state, me):
+    """One RULE per session behind the rules file's version, once per version: the changes since
+    the version it acknowledged, or a full reread after a reset."""
+    text = _rules_text(p)
+    version = R.info(text)["version"]
+    state["rules_version"] = version          # the file is the source of truth, even after a hand edit
+    out = []
+    for name, row in state["sessions"].items():
+        if name == me or not S.is_live(state, name) or row["last_report"] is None:
+            continue                          # a session that never reported gets the INTRO, which names the file
+        if row.get("rules_sent") == version:
+            continue
+        msg = R.message(text, row.get("rules_ack"), p.rules)
+        if msg:
+            row["rules_sent"] = version
+            out.append({"type": "RULE", "session": name, "pr": None, "kind": "rules", "reason": msg, "ladder": None})
+    return out
 
 
 def _load(p):
@@ -240,6 +263,7 @@ def _tick_locked(p, a, state, now, gh_errors, fresh):
     new += S.raise_orphans(state, now, fresh=fresh)   # after the snapshot: a dropped PR that merged raises nothing
     actions = X.compute_actions(state, now)
     new += X.apply_actions(state, actions, now)
+    actions += _rule_actions(p, state, a.session or state["overseer"].get("session"))
     drift_started = _drift_tick(p, state, actions, now)
     new += _drift_collect(state, now)
     retired = S.retire_due(state, now)
@@ -379,15 +403,39 @@ def cmd_decision(p, a):
     return 0
 
 
+RULE_VERBS = ("add", "edit", "retire", "reset", "show")
+
+
 def cmd_rule(p, a):
-    text = p.rules.read_text() if p.rules.exists() else "# Overseer rules\n\n## Rules\n\n"
-    n = _rules_in_file(p) + 1
+    args = list(a.args)
+    verb = args.pop(0) if args[0] in RULE_VERBS else "add"     # `rule "<text>"` is the old spelling of add
+    text = _rules_text(p)
+    date = S.now_iso()[:10]
+    try:
+        if verb == "show":
+            since = int(args[0]) if args else None
+            print(R.message(text, since, p.rules) or f"current: v{R.info(text)['version']}")
+            return 0
+        if verb == "add" and len(args) == 1:
+            text, n, version, change = R.add(text, args[0], date)
+        elif verb == "edit" and len(args) == 2:
+            text, version, change = R.edit(text, int(args[0]), args[1], date)
+        elif verb == "retire" and len(args) == 2:
+            text, version, change = R.retire(text, int(args[0]), args[1], date)
+        elif verb == "reset" and len(args) == 2:
+            text, version, change = R.reset(text, Path(args[0]).read_text(), date, args[1])
+        else:
+            print("usage: rule add TEXT | edit N TEXT | retire N REASON | reset FILE NOTE | show [SINCE]", file=sys.stderr)
+            return 2
+    except KeyError as e:
+        print(f"no rule {e.args[0]} in {p.rules}", file=sys.stderr)
+        return 1
     p.rules.parent.mkdir(parents=True, exist_ok=True)
-    p.rules.write_text(text.rstrip("\n") + f"\n{n}. {a.text}\n")
+    S.write_atomic(p.rules, text)
     state = _load(p)
-    state["rules_version"] = n
+    state["rules_version"] = version
     _finish(p, state)
-    print(f"RULE {n}: {a.text}")
+    print(f"RULES v{version}: {change}\nThe next tick sends each session behind v{version} what changed since its own version.")
     return 0
 
 
@@ -616,7 +664,8 @@ def main(argv=None):
     s = sub.add_parser("clear"); s.add_argument("id")
     s.add_argument("--snooze", action="store_true", help="keep the item quiet until the PR's head changes")
     s.set_defaults(fn=cmd_clear)
-    s = sub.add_parser("rule"); s.add_argument("text"); s.set_defaults(fn=cmd_rule)
+    s = sub.add_parser("rule", help="add TEXT | edit N TEXT | retire N REASON | reset FILE NOTE | show [SINCE]")
+    s.add_argument("args", nargs="+"); s.set_defaults(fn=cmd_rule)
     s = sub.add_parser("attention"); s.add_argument("session"); s.add_argument("kind"); s.add_argument("pr"); s.add_argument("what"); s.set_defaults(fn=cmd_attention)
     s = sub.add_parser("decision"); s.add_argument("session"); s.add_argument("pr"); s.add_argument("quote"); s.set_defaults(fn=cmd_decision)
     s = sub.add_parser("intro"); s.add_argument("session"); s.set_defaults(fn=cmd_intro)
