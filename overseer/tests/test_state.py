@@ -746,14 +746,22 @@ def test_lgtm_ask_in_the_note_and_approve_form_are_read():
     assert _lgtm_ids(s) == ["worker-a:lgtm-wanted:12", "worker-a:lgtm-wanted:13"]
 
 
-def test_lgtm_item_clears_on_lgtm_label_or_merge_only_for_that_pr():
+def test_lgtm_item_clears_on_lgtm_and_approved_labels_or_merge_only_for_that_pr():
     s = S.empty_state()
     S.apply_report(s, report("OVERSEER REPORT worker-a\nprs: none\nstatus: waiting-human: lgtm wanted on #10, #11, #12\n"), T0)
-    s["prs"]["10"].update(state="OPEN", lgtm=True)       # what a tick snapshot writes
+    s["prs"]["10"].update(state="OPEN", lgtm=True, approved=True)       # what a tick snapshot writes
     s["prs"]["11"].update(state="OPEN", lgtm=False)
     s["prs"]["12"].update(state="MERGED", lgtm=False)
     S.sweep(s, T1)
     assert _lgtm_ids(s) == ["worker-a:lgtm-wanted:11"]
+
+
+def test_lgtm_item_stays_while_the_pr_has_lgtm_but_no_approved_label():
+    s = S.empty_state()
+    S.apply_report(s, report("OVERSEER REPORT worker-a\nprs: none\nstatus: waiting-human: lgtm wanted on #10\n"), T0)
+    s["prs"]["10"].update(state="OPEN", lgtm=True, approved=False)    # a reviewer's lgtm; the approve is still owed
+    S.sweep(s, T1)
+    assert _lgtm_ids(s) == ["worker-a:lgtm-wanted:10"]
 
 
 def test_mixed_ask_keeps_the_waiting_item_and_adds_lgtm_items():

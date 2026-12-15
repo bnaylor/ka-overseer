@@ -407,7 +407,8 @@ def sweep(state, now):
             state["attention"].remove(item)
         elif item["kind"] == "lgtm-wanted" and item["pr"] is not None:
             p = state["prs"].get(str(item["pr"])) or {}
-            if p.get("lgtm") or p.get("state") not in OPEN_PR_STATES:
+            # lgtm alone isn't enough: a PR with lgtm but no approved label still needs the approver's approve
+            if (p.get("lgtm") and p.get("approved")) or p.get("state") not in OPEN_PR_STATES:
                 state["attention"].remove(item)
 
 
