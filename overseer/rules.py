@@ -102,6 +102,17 @@ def _block(body, n):
     return sum(len(l) for l in lines[:start]), sum(len(l) for l in lines[:end])
 
 
+def _summary(n, rule, verb):
+    """One changelog line for a rule change. A multi-line rule logs its first line and points at
+    the file, so the changelog stays one line per entry and the RULE message never cuts mid-rule."""
+    lines = [l for l in rule.strip().splitlines() if l.strip()]
+    if len(lines) <= 1:
+        return f"{verb} {n}: {rule.strip()}" if verb == "new rule" else f"rule {n} now reads: {rule.strip()}"
+    head = lines[0].strip()
+    lead = f"new rule {n}" if verb == "new rule" else f"rule {n} changed"
+    return f"{lead}: {head} ... ({len(lines)} lines; reread rule {n} in the file)"
+
+
 def add(text, rule, date):
     """Append a new rule. Returns (text, number, version, change)."""
     text = text or EMPTY
@@ -109,7 +120,7 @@ def add(text, rule, date):
     n = max(high, max(_numbers(text), default=0)) + 1
     before, log = _split(text)
     before = before.rstrip("\n") + f"\n\n{n}. {rule}\n"
-    change = f"new rule {n}: {rule}"
+    change = _summary(n, rule, "new rule")
     out = _log(_with_version(before + ("\n" + log if log else ""), version, n), version, date, change)
     return out, n, version, change
 
@@ -122,7 +133,7 @@ def edit(text, n, rule, date):
         raise KeyError(n)
     version, high = _bump(text)
     before = before[:span[0]] + f"{n}. {rule}\n" + before[span[1]:]
-    change = f"rule {n} now reads: {rule}"
+    change = _summary(n, rule, "edit")
     out = _log(_with_version(before + ("\n" + log if log else ""), version, max(high, n)), version, date, change)
     return out, version, change
 
@@ -135,7 +146,7 @@ def retire(text, n, reason, date):
         raise KeyError(n)
     version, high = _bump(text)
     before = before[:span[0]] + before[span[1]:].lstrip("\n")
-    change = f"rule {n} retired: {reason}"
+    change = f"rule {n} retired: {' '.join(reason.split())}"
     out = _log(_with_version(before + ("\n" + log if log else ""), version, max(high, n)), version, date, change)
     return out, version, change
 

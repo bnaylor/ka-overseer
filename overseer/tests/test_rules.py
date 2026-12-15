@@ -112,3 +112,14 @@ def test_a_legacy_struck_rule_can_be_edited_and_retired():
     assert "two" not in out.split(R.CHANGELOG_HEAD)[0] and "\n3. three" in out
     out, _, _ = R.edit(struck, 2, "two, back", "d")
     assert "\n2. two, back\n3. three" in out
+
+
+def test_a_multiline_edit_logs_one_changelog_line_and_points_at_the_file():
+    text, _, _ = R.reset(LEGACY, DRAFT, "2026-12-15", "consolidated")
+    out, v, change = R.edit(text, 1, "**First.** new\n   - bullet a\n   - bullet b", "d")
+    assert "\n" not in change and "reread rule 1" in change
+    assert [c["version"] for c in R.changes(out)] == [4, 5]
+    assert "   - bullet a\n   - bullet b" in out.split(R.CHANGELOG_HEAD)[0]
+    assert out.split(R.CHANGELOG_HEAD)[1].count("bullet") == 0
+    m = R.message(out, 4, "rules.md")
+    assert "rule 1 changed: **First.** new" in m and m.endswith("rules: line is 5.")
