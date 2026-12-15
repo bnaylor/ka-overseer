@@ -164,7 +164,9 @@ def message(text, version_acked, rules_path):
         return None
     reread, items = since(text, version_acked)
     if reread or not items:
-        return (f"RULE v{v}: the rules changed. Reread {rules_path} in full now; older rule numbers no longer apply. "
+        # a rule keeps its number for life, so a reread replaces wording, not what a number refers to
+        return (f"RULE v{v}: the rules changed. Reread {rules_path} in full now; it replaces the version you have. "
+                f"A rule keeps its number; a number missing from the file was retired. "
                 f"Reply with a report whose rules: line is {v}.")
     return (f"RULE v{v}: apply these changes to the rules you have: " + " | ".join(items)
             + f". The file is {rules_path}. Reply with a report whose rules: line is {v}.")
