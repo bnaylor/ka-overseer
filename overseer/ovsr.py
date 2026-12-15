@@ -599,7 +599,15 @@ def cmd_close(p, a):
     # overtaken means the attention item is already gone.
     if aid and a.reason != "overtaken" and not shared:
         state = _load(p)
-        if S.clear_attention(state, aid):
+        parts = aid.split(":")
+        if item.get("type") == "lgtm" and a.reason == "done" and len(parts) == 3 \
+                and parts[1] == "lgtm-wanted" and parts[2].isdigit():
+            # A done lgtm is approved, but the session's next report can still name it before it sees the
+            # label, and the sweep only drops the row once a tick reads the lgtm, so a stale stand-in
+            # reappears. Snooze until the next push instead, which is also when a fresh lgtm would be wanted.
+            S.snooze(state, parts[0], parts[1], int(parts[2]))
+            _finish(p, state)
+        elif S.clear_attention(state, aid):
             _finish(p, state)
     return 0
 

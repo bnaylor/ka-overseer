@@ -321,6 +321,18 @@ def test_closing_one_of_two_asks_on_a_shared_attention_id_keeps_the_other_open(t
     assert aid not in {i["id"] for i in S.load_state(Path(d) / "state.json")["attention"]}
 
 
+def test_closing_a_done_lgtm_keeps_a_late_report_from_raising_it_again(tmp_path, monkeypatch):
+    d = setup(tmp_path, monkeypatch)
+    ask_report = "OVERSEER REPORT worker-54\nprs: none\nstatus: waiting-human: lgtm wanted on #9653\n"
+    aid = "worker-54:lgtm-wanted:9653"
+    run(d, ["report"], monkeypatch, ask_report)
+    run(d, ["ask"], monkeypatch, {"type": "lgtm", "session": "worker-54", "pr": 9653, "attention_id": aid,
+                                  "summary": "lgtm #9653 (someone): a change", "body": "## Background\nclean\n"})
+    assert run(d, ["close", "I-1", "done"], monkeypatch) == 0
+    run(d, ["report"], monkeypatch, ask_report)        # sent before the session saw the approval
+    assert aid not in {i["id"] for i in S.load_state(Path(d) / "state.json")["attention"]}
+
+
 def test_close_validates_reason_and_says_why(tmp_path, monkeypatch, capsys):
     d = setup(tmp_path, monkeypatch)
     run(d, ["ask"], monkeypatch, ASK)
