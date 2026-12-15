@@ -107,6 +107,27 @@ def test_run_streams_and_reports_success(srv, no_wake):
     assert run["exit_code"] == 0 and run["output_tail"] == "ok\n" and run["sent"] == 1
 
 
+def test_note_after_auto_sent_success_arrives_even_on_a_closed_item(srv, no_wake):
+    # a success is sent the moment it finishes; a note typed afterwards used to get 409 and was lost
+    n = _command_item(srv, "echo ok")
+    h = srv.login()
+    run_id = _run(srv, h, n, 1)[2]["run_id"]
+    _wait(lambda: _run_replies(srv))
+    with srv.db() as conn:
+        inbox.close_item(conn, n, "done", "2026-01-01T00:00:00Z")
+    srv.app._wake_req = False
+    status, _, body = srv.request("POST", f"/api/runs/{run_id}/send", {"note": "also tell romar"}, headers=h)
+    assert status == 200, body
+    with srv.db() as conn:
+        texts = [r for r in inbox.unconsumed(conn) if r["kind"] == "text"]
+        assert inbox.get_item(conn, n)["status"] == "closed"
+    assert len(texts) == 1 and texts[0]["id"] == body["reply_id"]
+    assert "also tell romar" in texts[0]["text"] and "step 1" in texts[0]["text"]
+    assert srv.app.verify(texts[0], texts[0]["sig"]) is True and srv.app._wake_req is True
+    # with no note there's nothing to add
+    assert srv.request("POST", f"/api/runs/{run_id}/send", {}, headers=h)[0] == 409
+
+
 def test_run_failure_not_sent_until_asked(srv, no_wake):
     n = _command_item(srv, "echo bad; exit 4")
     h = srv.login()

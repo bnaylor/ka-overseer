@@ -457,12 +457,21 @@ class App:
             run = entry["run"]
             if not run.done.is_set():
                 raise Conflict("run has not finished")
-            if entry["sent"]:
-                raise Conflict("already sent")
             item = inbox.get_item(self._conn, entry["item"])
             if item is None:
                 raise KeyError(run_id)
             shown = self.shown(item)
+            if entry["sent"]:
+                # a success is sent on its own the moment it finishes, so a note typed afterwards arrives
+                # as a follow-up text reply, even if the Overseer has closed the item since
+                if not note:
+                    raise Conflict("already sent")
+                context = {k: shown[k] for k in CONTEXT_FIELDS}
+                rec = inbox.add_reply(self._conn, entry["item"], "text", self._iso(),
+                                      text=f"Note on step {entry['step']} (its result was already sent): {note}",
+                                      key=self.key, context=context, allow_closed=True)
+                self._wake_req = True
+                return rec
             record = {"step": entry["step"], "cmd": entry["cmd"], "exit_code": run.exit_code,
                       "timed_out": run.timed_out, "tail": run.tail()[-RUN_TAIL_CHARS:], "note": note}
             context = {k: shown[k] for k in CONTEXT_FIELDS}

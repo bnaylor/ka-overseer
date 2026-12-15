@@ -197,13 +197,15 @@ def list_items(conn, statuses=("open", "answered")):
     return [_decode(r) for r in rows]
 
 
-def add_reply(conn, n, kind, now, *, option=None, text=None, run=None, key=None, context=None):
+def add_reply(conn, n, kind, now, *, option=None, text=None, run=None, key=None, context=None,
+              allow_closed=False):
     """With key, the row is signed in the same transaction as the insert: no reader ever sees it unsigned.
-    context is the item as the human saw it (type, session, pr, summary, attention_id); it is signed too."""
+    context is the item as the human saw it (type, session, pr, summary, attention_id); it is signed too.
+    allow_closed records a follow-up on a closed item without reopening it."""
     item = conn.execute("SELECT status FROM items WHERE id = ?", (n,)).fetchone()
     if item is None:
         raise KeyError(n)
-    if item["status"] == "closed":
+    if item["status"] == "closed" and not allow_closed:
         raise ClosedItem(display_id(n))
     try:
         cur = conn.execute("INSERT INTO replies(item_id, ts, kind, option, text, run, context) VALUES(?,?,?,?,?,?,?)",
