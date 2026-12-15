@@ -408,7 +408,8 @@ RULE_VERBS = ("add", "edit", "retire", "reset", "show")
 
 def cmd_rule(p, a):
     args = list(a.args)
-    verb = args.pop(0) if args[0] in RULE_VERBS else "add"     # `rule "<text>"` is the old spelling of add
+    # `rule "<text>"` is the old spelling of add; a rule whose whole text is a verb needs `rule add "<verb>"`
+    verb = args.pop(0) if args[0] in RULE_VERBS else "add"
     text = _rules_text(p)
     date = S.now_iso()[:10]
     try:
@@ -430,6 +431,9 @@ def cmd_rule(p, a):
     except KeyError as e:
         print(f"no rule {e.args[0]} in {p.rules}", file=sys.stderr)
         return 1
+    except ValueError as e:
+        print(f"{e}; nothing written", file=sys.stderr)
+        return 2
     p.rules.parent.mkdir(parents=True, exist_ok=True)
     S.write_atomic(p.rules, text)
     state = _load(p)

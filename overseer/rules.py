@@ -6,6 +6,11 @@ version it last acknowledged. A reset (the whole file rewritten) asks for a full
 
 A file without a version line is a legacy append-only file: its version is its highest rule
 number, which is what sessions acknowledged before versioning.
+
+Rules are lines that start `N. ` (or `~~N. ` for a legacy struck-through rule). A reset may
+renumber the whole set, and its RESET entry tells every session to drop the old numbers; the
+"Highest rule number used" line still carries over, so a rule added later never takes a number
+any earlier file gave to a different rule.
 """
 import re
 
@@ -86,7 +91,7 @@ def _block(body, n):
     """(start, end) of rule n's lines in the rules part: from its numbered line up to the next
     numbered rule or heading. None when there is no such rule."""
     lines = body.splitlines(keepends=True)
-    start = next((k for k, l in enumerate(lines) if re.match(rf"^{n}\. ", l)), None)
+    start = next((k for k, l in enumerate(lines) if re.match(rf"^(?:~~)?{n}\. ", l)), None)
     if start is None:
         return None
     end = start + 1
@@ -137,10 +142,16 @@ def retire(text, n, reason, date):
 
 def reset(text, new, date, note):
     """Replace the whole file with `new`, keeping the version sequence and the changelog.
-    Every session is asked to reread it in full. Returns (text, version, change)."""
+    Every session is asked to reread it in full. Returns (text, version, change).
+    Raises ValueError when `new` has no rule lines (`N. ` at the start of a line), since edit,
+    retire and numbering would all see an empty file."""
+    numbers = _numbers(new)
+    if not numbers:
+        raise ValueError("the new file has no rule lines; each rule must start a line with `N. `")
     _, log = _split(text)
-    version = info(text)["version"] + 1
-    high = max(_numbers(new), default=0)
+    old = info(text)
+    version = old["version"] + 1
+    high = max([old["high"], *numbers])   # a later add never reuses a number an older file used
     new_before, _ = _split(new)
     out = _with_version(new_before.rstrip("\n") + "\n" + ("\n" + log if log else ""), version, high)
     return _log(out, version, date, note, reset=True), version, note

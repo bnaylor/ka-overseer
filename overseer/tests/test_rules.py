@@ -90,3 +90,25 @@ def test_changelog_survives_edits_and_stays_last():
     assert text.rstrip().splitlines()[-1].startswith("- v6 (d): new rule 4: y")
     assert [c["version"] for c in R.changes(text)] == [4, 5, 6]
     assert text.index("4. y") < text.index(R.CHANGELOG_HEAD)
+
+
+def test_reset_to_a_shorter_renumbered_set_keeps_the_highest_number_used():
+    long_legacy = "# Overseer rules\n\n" + "".join(f"{k}. rule {k}\n" for k in range(1, 9))   # high 8
+    text, v, _ = R.reset(long_legacy, DRAFT, "2026-12-15", "consolidated 8 rules into 3")
+    assert R.info(text) == {"version": 9, "high": 8, "versioned": True}
+    out, n, _, _ = R.add(text, "new", "d")
+    assert n == 9                      # never 4: 4-8 meant other rules in the old file
+
+
+def test_reset_refuses_a_file_with_no_rule_lines():
+    bold = "# Overseer rules\n\n**1. First.** one\n\n**2. Second.** two\n"
+    with pytest.raises(ValueError):
+        R.reset(LEGACY, bold, "2026-12-15", "bad shape")
+
+
+def test_a_legacy_struck_rule_can_be_edited_and_retired():
+    struck = "# Overseer rules\n\n1. one\n~~2. two~~ (ended)\n3. three\n"
+    out, _, _ = R.retire(struck, 2, "ended", "d")
+    assert "two" not in out.split(R.CHANGELOG_HEAD)[0] and "\n3. three" in out
+    out, _, _ = R.edit(struck, 2, "two, back", "d")
+    assert "\n2. two, back\n3. three" in out

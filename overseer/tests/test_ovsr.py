@@ -90,6 +90,13 @@ def test_rule_edit_retire_and_errors(tmp_path, monkeypatch, capsys):
     capsys.readouterr()
     assert ovsr.main(["--dir", d, "rule", "show", "3"]) == 0
     assert "rule 2 retired: enforced by CI" in capsys.readouterr().out
+    bad = tmp_path / "bold.md"
+    bad.write_text("# Overseer rules\n\n**1. First.** one\n")
+    before = rules.read_text()
+    assert ovsr.main(["--dir", d, "rule", "reset", str(bad), "bad shape"]) == 2
+    assert rules.read_text() == before                                  # nothing written
+    assert ovsr.main(["--dir", d, "rule", "add", "show"]) == 0           # a rule whose text is a verb
+    assert "\n3. show\n" in rules.read_text()
 
 
 def _report(monkeypatch, d, name, rules_line):
