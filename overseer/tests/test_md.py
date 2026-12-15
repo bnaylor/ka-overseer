@@ -59,3 +59,26 @@ def test_md_issue_refs_skip_code_links_entities_and_words():
     assert "issues/" not in out
     assert "<code>#1</code>" in out
     assert "<a" not in md.render("#7", "bad repo<")
+
+
+def test_md_links_cross_repo_refs_to_their_repo():
+    """owner/name#N and owner/name #N link to that repo, and the #N in them is not also a bare ref."""
+    out = md.render("upstream bnaylor/ka-overseer #27 and o2/r2#28, here #9.", "o/r")
+    assert ('<a href="https://github.com/bnaylor/ka-overseer/issues/27" rel="noopener noreferrer" '
+            'target="_blank">bnaylor/ka-overseer #27</a>') in out
+    assert '<a href="https://github.com/o2/r2/issues/28" rel="noopener noreferrer" target="_blank">o2/r2#28</a>' in out
+    assert "https://github.com/o/r/issues/27" not in out and "https://github.com/o/r/issues/28" not in out
+    assert '<a href="https://github.com/o/r/issues/9" rel="noopener noreferrer" target="_blank">#9</a>' in out
+    # with no default repo, a cross-repo ref is still linked and a bare #N is not
+    out = md.render("see bnaylor/ka-overseer #27 and #9")
+    assert "github.com/bnaylor/ka-overseer/issues/27" in out and "issues/9" not in out
+
+
+def test_md_cross_repo_refs_skip_code_links_urls_and_paths():
+    out = md.render("`o2/r2#1` [o3/r3#2](https://e.com/o4/r4#3) https://github.com/o5/r5#4 "
+                    "docs/a.md-x/y #5 a.b/c#6", "o/r")
+    assert "<code>o2/r2#1</code>" in out
+    for repo in ("o2/r2", "o3/r3", "o4/r4", "o5/r5", "x/y", "b/c"):
+        assert f"github.com/{repo}/issues" not in out, repo
+    # the #5 after a path and a space is still a bare ref to the default repo, as before
+    assert "https://github.com/o/r/issues/5" in out

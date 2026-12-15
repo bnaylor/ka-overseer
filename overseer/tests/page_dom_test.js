@@ -393,6 +393,25 @@ const findText = (root, sel, text) => root.querySelectorAll(sel).find((n) => n.t
   await flush();
   assert.ok($("#status").textContent.includes("Overseer has not ticked yet"));
 
+  // an explicit cross-repo ref in a summary links to that repo, with or without a space before #N, and the
+  // #N in it is not also linked to the configured repo; a bare #N still goes to the configured repo, and
+  // owner/name inside a path is no cross-repo ref
+  const xr = item("I-6", {summary: "upstream bnaylor/ka-overseer #27, also o2/r2#28, here #9, docs/a.md-x/y #5 and a.b/c#6"});
+  srv.details["I-6"] = xr;
+  srv.listing = listing([xr, lg, i4, i3]);
+  sources[0].emit("rev", "9");
+  await flush();
+  const refs = row("I-6").querySelectorAll("a").filter((n) => n.classList.contains("ref"))
+    .map((n) => [n.textContent, n.getAttribute("href")]);
+  assert.deepStrictEqual(refs, [
+    ["bnaylor/ka-overseer #27", "https://github.com/bnaylor/ka-overseer/issues/27"],
+    ["o2/r2#28", "https://github.com/o2/r2/issues/28"],
+    ["#9", "https://github.com/o/r/pull/9"],
+    ["#5", "https://github.com/o/r/pull/5"],
+  ], "cross-repo refs link to their repo and bare #N to the configured one: " + JSON.stringify(refs));
+  assert.ok(head(row("I-6")).textContent.includes("upstream bnaylor/ka-overseer #27, also o2/r2#28, here #9"),
+    "the summary text is unchanged");
+
   console.log("ok");
   process.exit(0);
 })().catch((e) => { console.error(e); process.exit(1); });

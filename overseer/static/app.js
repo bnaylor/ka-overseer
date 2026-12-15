@@ -43,22 +43,33 @@
       ...refNodes(")" + text.slice(m.index + m[0].length)));
   }
 
-  // Splits text into text nodes and <a> links for each bare #N (same rule as md.py: not after a word
-  // char, '&' or '/'). Links stop click propagation so a link in a row head doesn't toggle the row.
-  const REF = /(^|[^\w&/])#(\d{1,7})\b/g;
+  // Splits text into text nodes and <a> links for each explicit cross-repo ref ("owner/name#N" or
+  // "owner/name #N"), linked to that repo, and each bare #N, linked to the configured one (same rules as
+  // md.py: a bare #N not after a word char, '&' or '/'; a cross-repo ref not after those or '.' or '-',
+  // and the #N inside one is never also a bare ref). Links stop click propagation so a link in a row
+  // head doesn't toggle the row.
+  const REF = /(^|[^\w&/])(?:([A-Za-z0-9][A-Za-z0-9-]*\/[\w.-]+)( ?))?#(\d{1,7})\b/g;
   function refNodes(text) {
     const out = [];
     let last = 0, m;
     REF.lastIndex = 0;
     while ((m = REF.exec(text))) {
-      const url = prUrl(m[2]);
+      let at = m.index + m[1].length, xrepo = m[2], shown;
+      if (xrepo && /[.-]$/.test(m[1])) {
+        // Not a cross-repo ref here (it continues a path or a name): the #N alone is read by the bare
+        // rule, linked only when a space stands before it.
+        if (!m[3]) continue;
+        at += xrepo.length + 1;
+        xrepo = "";
+      }
+      const url = xrepo ? "https://github.com/" + xrepo + "/issues/" + m[4] : prUrl(m[4]);
       if (!url) continue;
-      const at = m.index + m[1].length;
+      shown = (xrepo ? xrepo + m[3] : "") + "#" + m[4];
       if (at > last) out.push(text.slice(last, at));
-      const a = el("a", {href: url, class: "ref", target: "_blank", rel: "noopener noreferrer"}, "#" + m[2]);
+      const a = el("a", {href: url, class: "ref", target: "_blank", rel: "noopener noreferrer"}, shown);
       a.addEventListener("click", (ev) => ev.stopPropagation());
       out.push(a);
-      last = at + 1 + m[2].length;
+      last = at + shown.length;
     }
     if (last < text.length) out.push(text.slice(last));
     return out;
