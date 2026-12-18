@@ -179,14 +179,15 @@ def test_close(tmp_path, monkeypatch):
     assert run(d, ["close", "I-1", "done"], monkeypatch) == 1
 
 
-def test_finish_syncs_inbox(tmp_path, monkeypatch):
+def test_finish_syncs_inbox_but_keeps_an_unanswered_ask(tmp_path, monkeypatch):
     d = setup(tmp_path, monkeypatch)
     run(d, ["report"], monkeypatch, REPORT)
     run(d, ["ask"], monkeypatch, dict(ASK, attention_id="worker-54:waiting-human:-"))
     assert S.load_state(Path(d) / "state.json")["attention"][0]["id"] == "worker-54:waiting-human:-"
+    # the session goes back to work while its question is still open: the waiting row clears, the ask stays
     run(d, ["report"], monkeypatch, REPORT.replace("waiting-human: which side moves", "working"))
-    item = inbox.get_item(conn_for(d), 1)
-    assert item["status"] == "closed" and item["closed_reason"] == "overtaken"
+    assert S.load_state(Path(d) / "state.json")["attention"] == []
+    assert inbox.get_item(conn_for(d), 1)["status"] == "open"
 
 
 # ---------------------------------------------------------------- final-review fixes

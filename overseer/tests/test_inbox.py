@@ -113,13 +113,27 @@ def test_add_reply_with_key_signs_in_the_insert(conn, tmp_path):
 def test_sync_expires_and_overtakes(conn):
     inbox.create_item(conn, ask(type="veto", options=None, recommended=None, recommended_why=None,
                                 expires="2026-12-01T00:00:00Z"), NOW)
-    inbox.create_item(conn, ask(attention_id="w:waiting-human:-"), NOW)
+    inbox.create_item(conn, ask(type="notice", options=None, recommended=None, recommended_why=None,
+                                attention_id="w:waiting-human:-"), NOW)
     inbox.create_item(conn, ask(attention_id="w:keep:-"), NOW)
     closed = inbox.sync(conn, {"w:keep:-"}, NOW)
     assert sorted(closed) == [1, 2]
     assert inbox.get_item(conn, 1)["closed_reason"] == "expired"
     assert inbox.get_item(conn, 2)["closed_reason"] == "overtaken"
     assert inbox.get_item(conn, 3)["status"] == "open"
+
+
+def test_sync_never_overtakes_an_unanswered_ask(conn):
+    """A session reporting working while its ask is open clears its waiting row; the ask must survive."""
+    for t in ("decision", "command", "veto"):
+        extra = {} if t == "decision" else dict(options=None, recommended=None, recommended_why=None)
+        if t == "command":
+            extra["commands"] = [{"cmd": "true"}]
+        inbox.create_item(conn, ask(type=t, attention_id=f"s-{t}:waiting-human:-", **extra), NOW, validate=False)
+    inbox.create_item(conn, ask(type="lgtm", options=None, recommended=None, recommended_why=None, pr=5,
+                                attention_id="s:lgtm-wanted:5"), NOW, validate=False)
+    assert inbox.sync(conn, set(), NOW) == [4]          # only the lgtm ask is overtaken
+    assert [inbox.get_item(conn, n)["status"] for n in (1, 2, 3)] == ["open"] * 3
 
 
 def test_merge_attention_adds_bare_items():

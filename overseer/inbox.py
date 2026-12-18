@@ -11,6 +11,7 @@ import sqlite3
 from state import parse_iso
 
 TYPES = ("decision", "lgtm", "veto", "notice", "command")
+OVERTAKABLE = ("notice", "lgtm")   # the only types sync may close when their attention item clears
 REPLY_KINDS = ("option", "text", "ack", "veto", "approve", "run")
 CLOSE_REASONS = ("done", "overtaken", "expired", "superseded")
 REPO_RE = re.compile(r"[\w.-]+/[\w.-]+")
@@ -287,10 +288,13 @@ def close_item(conn, n, reason, now):
 
 
 def sync(conn, attention_ids, now):
-    """Close what no longer needs the human: vetoes past their time, asks whose attention item cleared."""
+    """Close what no longer needs the human: items past their time, and notices or lgtm asks whose attention
+    item cleared. A decision, command or veto is never overtaken this way: a session's waiting row clears
+    whenever it reports another status (working, waiting-review), and that closed asks no one had answered.
+    Those close only when answered, expired or by hand."""
     closed = []
     now_dt = parse_iso(now)
-    for row in conn.execute("SELECT id, expires, attention_id FROM items WHERE status != 'closed'").fetchall():
+    for row in conn.execute("SELECT id, type, expires, attention_id FROM items WHERE status != 'closed'").fetchall():
         reason = None
         try:
             lapsed = bool(row["expires"]) and parse_iso(row["expires"]) <= now_dt
@@ -298,7 +302,7 @@ def sync(conn, attention_ids, now):
             lapsed = False  # a malformed or naive time must not stop the other rows from closing
         if lapsed:
             reason = "expired"
-        elif row["attention_id"] and row["attention_id"] not in attention_ids:
+        elif row["attention_id"] and row["attention_id"] not in attention_ids and row["type"] in OVERTAKABLE:
             reason = "overtaken"
         if reason and close_item(conn, row["id"], reason, now):
             closed.append(row["id"])
