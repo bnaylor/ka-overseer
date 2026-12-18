@@ -419,3 +419,32 @@ def test_rules_file_config_and_intro_prs_shape(tmp_path, monkeypatch, capsys):
     assert "docs/rules.local.md" in out
     assert "prs: #<n> <k>-threads <free text>" in out
     assert S.load_state(Path(d) / "state.json")["rules_version"] == 3
+
+
+def test_tick_clears_manual_items_whose_pr_merged_or_closed(tmp_path, monkeypatch, capsys):
+    """Issue #5: a hand-raised item on a PR that merged stayed up until someone cleared it."""
+    d = setup(tmp_path, monkeypatch)
+    for pr in ("705", "706", "707"):
+        assert ovsr.main(["--dir", d, "attention", "worker-3", "lgtm-wanted", pr, f"lgtm wanted on #{pr}"]) == 0
+    assert ovsr.main(["--dir", d, "attention", "-", "morning", "-", "a keychain prompt"]) == 0
+    p = Path(d) / "state.json"
+    st = S.load_state(p)
+    S.pr(st, 705)["state"] = "MERGED"
+    S.pr(st, 706)["state"] = "CLOSED"
+    S.pr(st, 707)["state"] = "OPEN"
+    S.save_state(st, p)
+    capsys.readouterr()
+    assert ovsr.main(["--dir", d, "tick", "--no-gh"]) == 0
+    out = json.loads(capsys.readouterr().out)
+    left = {i["id"] for i in S.load_state(p)["attention"]}
+    assert left == {"worker-3:lgtm-wanted:707", "-:morning:-"}   # open PR and PR-less items stay
+    assert "cleared: lgtm-wanted #705 (merged), lgtm-wanted #706 (closed)" in out["summary"]
+
+
+def test_clear_takes_an_id_that_starts_with_a_dash(tmp_path, monkeypatch):
+    d = setup(tmp_path, monkeypatch)
+    assert ovsr.main(["--dir", d, "attention", "-", "morning", "-", "a keychain prompt"]) == 0
+    assert ovsr.main(["--dir", d, "clear", "-:morning:-"]) == 0
+    assert S.load_state(Path(d) / "state.json")["attention"] == []
+    assert ovsr._protect_dash_ids(["clear", "--snooze", "w:red:5"]) == ["clear", "--snooze", "--", "w:red:5"]
+    assert ovsr._protect_dash_ids(["clear", "--", "-:x:-"]) == ["clear", "--", "-:x:-"]

@@ -267,6 +267,7 @@ def _tick_locked(p, a, state, now, gh_errors, fresh):
     drift_started = _drift_tick(p, state, actions, now)
     new += _drift_collect(state, now)
     retired = S.retire_due(state, now)
+    settled = S.clear_settled_manual(state)
     ov = state["overseer"]
     ov["tick"] = (ov.get("tick") or 0) + 1
     ov["last_tick"] = now              # the inbox page's "last tick"; "updated" moves on every report too
@@ -283,6 +284,8 @@ def _tick_locked(p, a, state, now, gh_errors, fresh):
         summary.append("gh errors: " + ", ".join(gh_errors))
     if retired:
         summary.append("retired: " + ", ".join(retired))
+    if settled:
+        summary.append("cleared: " + ", ".join(f"{i['kind']} #{i['pr']} ({i['pr_state'].lower()})" for i in settled))
     if drift_started:
         summary.append("drift review started: " + ", ".join(f"#{n}" for n in drift_started))
     wt = (state.get("worktrees") or {}).get("rows") or []
@@ -666,7 +669,18 @@ def cmd_close(p, a):
     return 0
 
 
+def _protect_dash_ids(argv):
+    """`clear -:morning:-` failed: argparse reads an id starting with "-" as an option (issue #5). Attention
+    ids for items with no session start with "-:", so put "--" before such an id unless one is there already."""
+    if not argv or "clear" not in argv or "--" in argv:
+        return argv
+    i = argv.index("clear")
+    return argv[:i + 1] + [x for x in argv[i + 1:] if x.startswith("--")] + ["--"] + \
+        [x for x in argv[i + 1:] if not x.startswith("--")]
+
+
 def main(argv=None):
+    argv = _protect_dash_ids(list(sys.argv[1:] if argv is None else argv))
     ap = argparse.ArgumentParser(prog="ovsr")
     ap.add_argument("--dir", default=str(Path(__file__).parent))
     sub = ap.add_subparsers(dest="cmd", required=True)
