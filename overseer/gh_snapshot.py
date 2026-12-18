@@ -201,7 +201,8 @@ def classify_pr(pr, unresolved):
         "test_copy": _test_copy(pr),
         "rounds": _rounds(reviews, GATING_BOT),
         "advisory_rounds": _rounds(reviews, ADVISORY_BOT),
-        "hold": "do-not-merge/hold" in labels,
+        # Prow repos use do-not-merge/hold; iris's auto-merge uses a plain `hold` label
+        "hold": "do-not-merge/hold" in labels or "hold" in labels,
         "lgtm": "lgtm" in labels,
         "approved": "approved" in labels,
         "reviewers": [r.get("login") or r.get("name") for r in pr.get("reviewRequests", [])],

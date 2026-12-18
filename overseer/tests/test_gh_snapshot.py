@@ -43,6 +43,12 @@ def test_labels_drive_hold_lgtm_approved():
     assert row["lgtm"] is True and row["hold"] is True and row["approved"] is False
 
 
+def test_plain_hold_label_counts_as_hold():
+    # iris marks held PRs with `hold`, not Prow's do-not-merge/hold; a held draft must not read as stuck
+    assert G.classify_pr(dict(FIX, labels=[{"name": "hold"}]), 0)["hold"] is True
+    assert G.classify_pr(dict(FIX, labels=[]), 0)["hold"] is False
+
+
 def test_compute_drift():
     assert G.compute_drift({"rounds": 5, "unresolved_threads": 0, "hold": False, "owner_belief": None}) is None
     assert G.compute_drift({"rounds": 5, "unresolved_threads": 0, "hold": False,
