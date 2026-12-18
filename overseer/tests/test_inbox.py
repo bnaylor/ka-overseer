@@ -169,6 +169,21 @@ def test_merge_attention_skips_waiting_rows_for_a_session_with_an_open_item():
     # shows; other kinds for w3 are untouched
     assert [o["id"] for o in out] == [70, 71, "A:w4:waiting-human:-", "A:w5:waiting-human:-", "A:w3:red:22"]
 
+def test_merge_attention_skips_waiting_rows_with_no_question_or_a_listed_pr():
+    att = [{"id": "d6:waiting-human:-", "kind": "waiting-human", "what": "waiting on the human", "session": "d6",
+            "pr": None, "since": NOW},
+           {"id": "d7:waiting-human:-", "kind": "waiting-human", "what": "which shape for #9975?",
+            "session": "d7", "pr": 9975, "since": NOW},
+           {"id": "d8:waiting-human:-", "kind": "waiting-human", "what": "a real question", "session": "d8",
+            "pr": 9001, "since": NOW}]
+    items = [{"id": 80, "type": "decision", "session": "planner", "pr": 9975, "status": "open"},
+             {"id": 81, "type": "decision", "session": "planner", "pr": 9001, "status": "closed"}]
+    out = inbox.merge_attention(items, att)
+    # d6 has no question, so nothing for the human; d7's PR has an open item (filed by its planner);
+    # d8's PR item is closed, so its real question still shows
+    assert [o["id"] for o in out] == [80, 81, "A:d8:waiting-human:-"]
+    assert inbox.stand_in(att[0])["id"] == "A:d6:waiting-human:-"   # the server can still render one row
+
 
 def test_rev_bumps_on_write(conn):
     r0 = inbox.rev(conn)
