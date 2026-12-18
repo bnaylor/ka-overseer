@@ -633,6 +633,21 @@ def cmd_replies(p, a):
     return 0
 
 
+def _clear_waits_naming(p, n, open_ids):
+    """A waiting row whose text names only items now closed ("I-11 (rec B)") would surface as a bare inbox
+    notice the moment I-11 closes, repeating a question already answered. Drop such rows when the item
+    closes; a session that is still waiting raises it again with its next report."""
+    state = _load(p)                     # main() already holds the state lock around close
+    before = len(state["attention"])
+    state["attention"] = [
+        i for i in state["attention"]
+        if not (i["kind"] == "waiting-human" and not i.get("manual")
+                and n in (named := {int(m) for m in re.findall(r"\bI-(\d+)\b", i.get("what") or "")})
+                and not (named & open_ids))]
+    if len(state["attention"]) != before:
+        _finish(p, state)
+
+
 def cmd_close(p, a):
     if a.reason not in I.CLOSE_REASONS:
         print(f"reason must be one of: {', '.join(I.CLOSE_REASONS)}", file=sys.stderr)
@@ -650,9 +665,13 @@ def cmd_close(p, a):
         aid = item.get("attention_id")
         # Two asks from one session share its waiting attention id. Clearing it while another ask
         # still stands on it makes the next sync close that one as overtaken, unanswered.
-        shared = bool(aid) and any(o.get("attention_id") == aid for o in I.list_items(conn))
+        open_items = I.list_items(conn)
+        shared = bool(aid) and any(o.get("attention_id") == aid for o in open_items)
+        open_ids = {o["id"] for o in open_items if o.get("status", "open") != "closed"}
     finally:
         conn.close()
+    if a.reason != "overtaken":
+        _clear_waits_naming(p, n, open_ids)
     # Closing the ask settles the attention item it stands for, or the bare item would reappear in the inbox.
     # overtaken means the attention item is already gone.
     if aid and a.reason != "overtaken" and not shared:
