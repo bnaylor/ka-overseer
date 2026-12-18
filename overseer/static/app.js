@@ -37,6 +37,10 @@
   const AUTHOR_IN_SUMMARY = /\(([A-Za-z0-9][A-Za-z0-9-]{0,38})\)/;
   function setSummary(node, it) {
     const text = it.summary || "(no summary)";
+    // Rebuilt only when the text changes: replacing the nodes on every poll would drop a selection the
+    // human is copying from.
+    if (node.dataset.text === text + "\u0000" + it.type) return;
+    node.dataset.text = text + "\u0000" + it.type;
     const m = it.type === "lgtm" ? AUTHOR_IN_SUMMARY.exec(text) : null;
     if (!m) { node.replaceChildren(...refNodes(text)); return; }
     node.replaceChildren(...refNodes(text.slice(0, m.index) + "("), el("span", {class: "author"}, m[1]),
@@ -402,7 +406,12 @@
     h.head = el("div", {class: "head", role: "button", tabindex: "0", "aria-expanded": "false"},
       el("span", {class: "chev", "aria-hidden": "true"}, "▸"), h.marker, h.iid, h.summary, h.flags, h.session,
       h.pr, h.expiry, h.age);
-    h.head.addEventListener("click", () => toggle(r));
+    h.head.addEventListener("click", () => {
+      // The end of a drag-select over the summary is also a click: keep the row open so the text can be copied.
+      const sel = typeof getSelection === "function" ? getSelection() : null;
+      if (sel && !sel.isCollapsed && h.head.contains(sel.anchorNode)) return;
+      toggle(r);
+    });
     h.head.addEventListener("keydown", (ev) => {
       if (ev.target === h.head && (ev.key === "Enter" || ev.key === " ")) {
         ev.preventDefault();

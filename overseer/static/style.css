@@ -68,6 +68,7 @@ main{max-width:1040px;margin:0 auto;padding:4px 24px 60px}
 .iid{flex:none;font-family:var(--mono);font-size:12px;color:var(--muted)}
 .summary{flex:1 1 auto;min-width:0;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .expanded .summary{white-space:normal}
+.head .summary{user-select:text;cursor:text}
 .flags{flex:none;display:flex;gap:4px}
 .session,.pr,.expiry,.age{flex:none;color:var(--ink2);font-size:12.5px}
 .session{font-family:var(--mono);font-size:12px}
