@@ -64,16 +64,19 @@ _LGTM_PR = r"#\d+(?:\s*\([^)]*\))?"
 _LGTM_ASK = re.compile(r"(?:approve\s*(?:\+|and|&)\s*)?lgtm\s+wanted\s+on\s+((?:" + _LGTM_PR + r"[\s,&]*(?:and\s+)?)+)", re.I)
 _LGTM_ONE = re.compile(r"#(\d+)(?:\s*\(([^)]*)\))?")
 _AUTHOR = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]*(?:\[bot\])?")
+_LEAD_AUTHOR = re.compile(r"\s*(" + _AUTHOR.pattern + r")\s*(?:[,;:]|$)")   # "(octocat, head ad19)" -> octocat
 
 
 def lgtm_ask_authors(*texts):
     """{PR number: author or None} for every "lgtm wanted on #N[ (author)][, #M ...]" phrase, in order.
-    The parenthesised word counts as an author only when it looks like a GitHub login ("after #10" doesn't)."""
+    The parenthesised text names an author only when it is, or starts with, a GitHub login followed by a comma,
+    semicolon or colon: "(octocat, head ad19cfd96)" and "(octocat; author's own hold)" do, "after #10" doesn't."""
     out = {}
     for t in texts:
         for m in _LGTM_ASK.finditer(t or ""):
             for n, paren in _LGTM_ONE.findall(m.group(1)):
-                author = paren.strip() if paren and _AUTHOR.fullmatch(paren.strip()) else None
+                lead = _LEAD_AUTHOR.match(paren or "")
+                author = lead.group(1) if lead else None
                 if int(n) not in out or (author and not out[int(n)]):
                     out[int(n)] = author
     return out
@@ -84,8 +87,25 @@ def lgtm_asks(*texts):
     return list(lgtm_ask_authors(*texts))
 
 
-def _lgtm_what(n, author=None):
-    return f"lgtm wanted on #{n} ({author})" if author else f"lgtm wanted on #{n}"
+def _lgtm_what(n, author=None, title=None):
+    """The inbox line for an lgtm ask: the PR's author and title when known, so the row says what it approves."""
+    head = f"lgtm wanted on #{n} ({author})" if author else f"lgtm wanted on #{n}"
+    return f"{head}: {title}" if title else head
+
+
+def refresh_lgtm_text(state, now):
+    """Give automatic lgtm asks the author and title the snapshot has read since the ask was filed. A changed
+    line gets a fresh `since`: the inbox keys what the human saw by it, so the new text is a new sighting."""
+    for i in state["attention"]:
+        if i["kind"] != "lgtm-wanted" or i.get("manual") or i.get("pr") is None:
+            continue
+        row = state["prs"].get(str(i["pr"])) or {}
+        if not row.get("title"):
+            continue
+        m = re.match(rf"lgtm wanted on #{i['pr']}(?: \(({_AUTHOR.pattern})\))?", i["what"])
+        what = _lgtm_what(i["pr"], row.get("author") or (m.group(1) if m else None), row["title"])
+        if what != i["what"]:
+            i.update(what=what, since=now)
 
 
 def _provably_auto(item, sessions):
@@ -103,7 +123,7 @@ def _provably_auto(item, sessions):
         row = sessions[s]
         return row["status"] == "waiting-human" and what == (row["needs"] or "waiting on the human")
     if k == "lgtm-wanted":
-        return bool(re.fullmatch(rf"lgtm wanted on #{n}(?: \({_AUTHOR.pattern}\))?", what))
+        return bool(re.fullmatch(rf"lgtm wanted on #{n}(?: \({_AUTHOR.pattern}\))?(?:: .+)?", what))
     return True                   # sweep touches no other kind
 
 
@@ -271,8 +291,9 @@ def apply_report(state, report, now):
     for n, author in asks.items():
         if snoozed(state, name, "lgtm-wanted", n):
             continue
-        pr(state, n)                     # tracked, so the tick reads its labels and state
-        item = add_attention(state, name, "lgtm-wanted", n, _lgtm_what(n, author), now)
+        row = pr(state, n)               # tracked, so the tick reads its labels and state
+        item = add_attention(state, name, "lgtm-wanted", n,
+                             _lgtm_what(n, row.get("author") or author, row.get("title")), now)
         if item:
             new.append(item)
     sweep(state, now)

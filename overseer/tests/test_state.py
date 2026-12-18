@@ -799,3 +799,24 @@ def test_authored_lgtm_item_is_still_provably_auto():
     S.apply_report(s, report("OVERSEER REPORT worker-a\nprs: none\nstatus: waiting-human: lgtm wanted on #10 (octocat)\n"), T0)
     item = next(i for i in s["attention"] if i["kind"] == "lgtm-wanted")
     assert S._provably_auto(item, s["sessions"])
+
+
+def test_lgtm_ask_author_is_the_leading_login_of_the_parenthesis():
+    got = S.lgtm_ask_authors("lgtm wanted on #10465 (worker-7, head ad19cfd96), #10436 (worker-8; author's own"
+                             " hold), #10448 (worker-9), #8411 (after #8410)")
+    assert got == {10465: "worker-7", 10436: "worker-8", 10448: "worker-9", 8411: None}
+
+
+def test_lgtm_ask_shows_author_and_title_and_a_late_title_is_a_new_sighting():
+    s = S.empty_state()
+    S.pr(s, 10453).update(title="name the spill-probe gate's limits", author="worker-7")
+    item = S.add_attention(s, "minder", "lgtm-wanted", 10453, S._lgtm_what(10453, None, "name the spill-probe gate's limits"),
+                           "2026-12-18T20:00:00Z")
+    assert item["what"] == "lgtm wanted on #10453: name the spill-probe gate's limits"
+    S.refresh_lgtm_text(s, "2026-12-18T20:05:00Z")       # the snapshot knows the author: added, with a new since
+    assert item["what"] == "lgtm wanted on #10453 (worker-7): name the spill-probe gate's limits"
+    assert item["since"] == "2026-12-18T20:05:00Z"
+    other = S.add_attention(s, "minder", "lgtm-wanted", 10465, "lgtm wanted on #10465 (worker-7)", "2026-12-18T20:00:00Z")
+    S.refresh_lgtm_text(s, "2026-12-18T20:10:00Z")       # no title read yet: untouched
+    assert (other["what"], other["since"]) == ("lgtm wanted on #10465 (worker-7)", "2026-12-18T20:00:00Z")
+    assert item["since"] == "2026-12-18T20:05:00Z"        # unchanged text keeps its since

@@ -267,6 +267,7 @@ def _tick_locked(p, a, state, now, gh_errors, fresh):
     drift_started = _drift_tick(p, state, actions, now)
     new += _drift_collect(state, now)
     retired = S.retire_due(state, now)
+    S.refresh_lgtm_text(state, now)
     settled = S.clear_settled_manual(state)
     ov = state["overseer"]
     ov["tick"] = (ov.get("tick") or 0) + 1
