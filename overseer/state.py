@@ -412,6 +412,26 @@ def sweep(state, now):
                 state["attention"].remove(item)
 
 
+SETTLED_PR_STATES = {"MERGED", "CLOSED"}
+
+
+def clear_settled_manual(state):
+    """Drop hand-raised items whose PR the snapshot reads as merged or closed; returns what it dropped.
+
+    sweep never touches manual items, so before this one tied to a PR stayed up after the PR merged until
+    someone ran `ovsr.py clear` (issue #5). Only a PR the snapshot has actually read counts: an untracked
+    PR has no state, and an unknown state keeps the item."""
+    gone = []
+    for item in list(state["attention"]):
+        if not item.get("manual") or item.get("pr") is None:
+            continue
+        pr_state = (state["prs"].get(str(item["pr"])) or {}).get("state")
+        if pr_state in SETTLED_PR_STATES:
+            state["attention"].remove(item)
+            gone.append({**item, "pr_state": pr_state})
+    return gone
+
+
 def apply_roster(state, roster, now):
     new = []
     seen = set()
