@@ -274,7 +274,7 @@ class App:
         """Changed unless `a` (the live attention entry for bare `ref`) is the version the human was shown:
         same `since`, a snapshot the server took when it served that version, and no edit since."""
         if (a is None or a.get("since") != since or _bare_key(ref, since) not in self.snapshots
-                or self.tampered(inbox.merge_attention([], [a])[0])):
+                or self.tampered(inbox.stand_in(a))):
             raise Changed("item changed since shown")
 
     def _resolve(self, ref, materialize=False, since=None):
@@ -318,7 +318,7 @@ class App:
             a = self._attention(ref[2:])
             if a is None:
                 raise KeyError(ref)
-            return self.item_view(inbox.merge_attention([], [a])[0])
+            return self.item_view(inbox.stand_in(a))
         if item is None:
             raise KeyError(ref)
         return self.item_view(item)
@@ -503,7 +503,7 @@ class App:
                 a = self._attention(item_ref[2:])
                 if a is None:  # swept from state.json: no longer live
                     raise KeyError(item_ref)
-                item = inbox.merge_attention([], [a])[0]
+                item = inbox.stand_in(a)
             shown = self.shown(item)
             if shown["type"] != "lgtm":
                 raise BadRequest("not an lgtm item")

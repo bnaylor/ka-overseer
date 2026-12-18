@@ -332,12 +332,17 @@ def merge_attention(items, attention):
     or when it is an lgtm-wanted row for a PR that already has a listed lgtm item: sessions often post the
     ask themselves and then report "waiting on the human: I-123", which would otherwise show the human twice.
     A waiting-on-the-human row is also covered while its session has an open listed item: that item is the
-    actionable form of the same wait, and the bare notice would only duplicate it."""
+    actionable form of the same wait, and the bare notice would only duplicate it. The same goes for an open
+    listed item on the PR the wait names (a planner often files the ask for its dev's PR).
+
+    A waiting-on-the-human row with no question text ("waiting on the human", the fallback) gets no stand-in at
+    all: there is nothing for the human to act on, so it stays on the dashboard for the Overseer to chase."""
     linked = {i.get("attention_id") for i in items if i.get("attention_id")}
     listed_ids = {i["id"] for i in items if isinstance(i.get("id"), int)}
     lgtm_prs = {i.get("pr") for i in items if i.get("type") == "lgtm" and i.get("pr") and not i.get("repo")}
-    open_sessions = {i.get("session") for i in items
-                     if i.get("session") and i.get("status", "open") == "open" and not i.get("bare")}
+    live = [i for i in items if i.get("status", "open") == "open" and not i.get("bare")]
+    open_sessions = {i.get("session") for i in live if i.get("session")}
+    open_prs = {i.get("pr") for i in live if i.get("pr") and not i.get("repo")}   # attention PRs are this repo's
     out = list(items)
     for a in attention:
         if a["id"] in linked:
@@ -347,12 +352,20 @@ def merge_attention(items, attention):
             continue
         if a.get("kind") == "lgtm-wanted" and a.get("pr") in lgtm_prs:
             continue
-        if a.get("kind") == "waiting-human" and a.get("session") in open_sessions:
-            continue
-        out.append({"id": "A:" + a["id"], "type": "lgtm" if a.get("kind") == "lgtm-wanted" else "notice",
-                    "summary": a.get("what"), "session": a.get("session"), "pr": a.get("pr"), "body": "",
-                    "bare": True, "status": "open", "since": a.get("since")})
+        if a.get("kind") == "waiting-human":
+            if a.get("session") in open_sessions or (a.get("pr") and a.get("pr") in open_prs):
+                continue
+            if (a.get("what") or "").strip().lower() in ("", "waiting on the human"):
+                continue
+        out.append(stand_in(a))
     return out
+
+
+def stand_in(a):
+    """The bare inbox item shown for one attention row."""
+    return {"id": "A:" + a["id"], "type": "lgtm" if a.get("kind") == "lgtm-wanted" else "notice",
+            "summary": a.get("what"), "session": a.get("session"), "pr": a.get("pr"), "body": "",
+            "bare": True, "status": "open", "since": a.get("since")}
 
 
 def cache_get(conn, pr, head):
