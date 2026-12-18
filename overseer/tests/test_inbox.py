@@ -175,13 +175,16 @@ def test_merge_attention_skips_waiting_rows_with_no_question_or_a_listed_pr():
            {"id": "d7:waiting-human:-", "kind": "waiting-human", "what": "which shape for #9975?",
             "session": "d7", "pr": 9975, "since": NOW},
            {"id": "d8:waiting-human:-", "kind": "waiting-human", "what": "a real question", "session": "d8",
-            "pr": 9001, "since": NOW}]
+            "pr": 9001, "since": NOW},
+           {"id": "d9:waiting-human:-", "kind": "waiting-human", "what": "another question", "session": "d9",
+            "pr": 9002, "since": NOW}]
     items = [{"id": 80, "type": "decision", "session": "planner", "pr": 9975, "status": "open"},
-             {"id": 81, "type": "decision", "session": "planner", "pr": 9001, "status": "closed"}]
+             {"id": 81, "type": "decision", "session": "planner", "pr": 9001, "status": "closed"},
+             {"id": 82, "type": "decision", "session": "planner", "pr": 9002, "status": "open", "repo": "o/other"}]
     out = inbox.merge_attention(items, att)
     # d6 has no question, so nothing for the human; d7's PR has an open item (filed by its planner);
-    # d8's PR item is closed, so its real question still shows
-    assert [o["id"] for o in out] == [80, 81, "A:d8:waiting-human:-"]
+    # d8's PR item is closed, and d9's open item is the same number in another repo, so both still show
+    assert [o["id"] for o in out] == [80, 81, 82, "A:d8:waiting-human:-", "A:d9:waiting-human:-"]
     assert inbox.stand_in(att[0])["id"] == "A:d6:waiting-human:-"   # the server can still render one row
 
 

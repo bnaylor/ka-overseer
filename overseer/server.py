@@ -229,7 +229,7 @@ class App:
         v = dict(item)
         v.update(copy.deepcopy(self.shown(item)))  # a copy: nothing the caller does reaches the snapshot
         v["tampered"] = self.tampered(item)
-        v["body_html"] = md.render(v["body"], self.cfg.get("repo"))
+        v["body_html"] = md.render(v["body"], item.get("repo") or self.cfg.get("repo"))
         if item.get("bare"):
             return v
         v["id"] = inbox.display_id(item["id"])
@@ -514,6 +514,9 @@ class App:
             pr = int(pr)
         if not isinstance(pr, int) or isinstance(pr, bool):
             raise BadRequest("item has no PR")
+        if item.get("repo") and item["repo"] != self.cfg["repo"]:
+            # approve, facts and the summary all read the configured repo: #N there is a different PR
+            raise BadRequest(f"this PR is in {item['repo']}; the approve button only works for {self.cfg['repo']}")
         return pr
 
     def _lgtm_facts(self, pr):

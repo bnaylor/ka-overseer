@@ -492,6 +492,8 @@ def cmd_ask(p, a):
     except ValueError as e:
         print(f"invalid JSON: {e}", file=sys.stderr)
         return 2
+    if rec.get("repo") == CFG["repo"]:
+        rec["repo"] = None                 # the configured repo is the default; store only a different one
     errs = I.validate_ask(rec)
     if errs:
         for e in errs:

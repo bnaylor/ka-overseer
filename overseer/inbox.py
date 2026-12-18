@@ -13,6 +13,7 @@ from state import parse_iso
 TYPES = ("decision", "lgtm", "veto", "notice", "command")
 REPLY_KINDS = ("option", "text", "ack", "veto", "approve", "run")
 CLOSE_REASONS = ("done", "overtaken", "expired", "superseded")
+REPO_RE = re.compile(r"[\w.-]+/[\w.-]+")
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS items(id INTEGER PRIMARY KEY AUTOINCREMENT, created TEXT, updated TEXT, type TEXT,
@@ -48,6 +49,9 @@ def connect(path):
     cols = {r["name"] for r in conn.execute("PRAGMA table_info(replies)")}
     if "context" not in cols:  # databases made before replies carried the item they answer
         conn.execute("ALTER TABLE replies ADD COLUMN context TEXT")
+    if "repo" not in {r["name"] for r in conn.execute("PRAGMA table_info(items)")}:
+        # the PR's repo when it isn't the configured one; NULL means the configured repo
+        conn.execute("ALTER TABLE items ADD COLUMN repo TEXT")
     conn.commit()
     return conn
 
@@ -104,6 +108,10 @@ def validate_ask(rec):
             errs.append("recommended must be one of the option labels")
         if not (rec.get("recommended_why") or "").strip():
             errs.append("recommended needs a non-empty recommended_why")
+
+    repo = rec.get("repo")
+    if repo is not None and not (isinstance(repo, str) and REPO_RE.fullmatch(repo)):
+        errs.append("repo must be owner/name")
 
     commands = rec.get("commands") or []
     if typ == "command" and not commands:
@@ -169,10 +177,12 @@ def create_item(conn, rec, now, *, validate=True, source="ask"):
             raise ValueError("; ".join(errs))
     cur = conn.execute(
         "INSERT INTO items(created, updated, type, session, pr, summary, body, options, recommended,"
-        " recommended_why, commands, expires, attention_id, source, status) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,'open')",
+        " recommended_why, commands, expires, attention_id, source, status, repo)"
+        " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,'open',?)",
         (now, now, rec.get("type"), rec.get("session"), rec.get("pr"), rec.get("summary"), rec.get("body") or "",
          json.dumps(rec.get("options") or []), rec.get("recommended"), rec.get("recommended_why"),
-         json.dumps(rec.get("commands") or []), rec.get("expires"), rec.get("attention_id"), source))
+         json.dumps(rec.get("commands") or []), rec.get("expires"), rec.get("attention_id"), source,
+         rec.get("repo") or None))
     _bump(conn)
     conn.commit()
     return cur.lastrowid
@@ -329,10 +339,10 @@ def merge_attention(items, attention):
     all: there is nothing for the human to act on, so it stays on the dashboard for the Overseer to chase."""
     linked = {i.get("attention_id") for i in items if i.get("attention_id")}
     listed_ids = {i["id"] for i in items if isinstance(i.get("id"), int)}
-    lgtm_prs = {i.get("pr") for i in items if i.get("type") == "lgtm" and i.get("pr")}
+    lgtm_prs = {i.get("pr") for i in items if i.get("type") == "lgtm" and i.get("pr") and not i.get("repo")}
     live = [i for i in items if i.get("status", "open") == "open" and not i.get("bare")]
     open_sessions = {i.get("session") for i in live if i.get("session")}
-    open_prs = {i.get("pr") for i in live if i.get("pr")}
+    open_prs = {i.get("pr") for i in live if i.get("pr") and not i.get("repo")}   # attention PRs are this repo's
     out = list(items)
     for a in attention:
         if a["id"] in linked:

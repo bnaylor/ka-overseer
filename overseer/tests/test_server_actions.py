@@ -598,3 +598,34 @@ def test_set_password(tmp_path, monkeypatch, capsys):
     assert server.main(["--dir", str(tmp_path), "set-password"]) == 0
     rec = auth.load_auth(tmp_path / "inbox-auth.json")
     assert auth.check_password(rec, "s3cret") and not auth.check_password(rec, "typo")
+
+
+def test_approve_refuses_an_item_for_another_repo(srv, fake_lgtm):
+    """#N in another repo is a different PR from #N in the configured one: the button must not approve it."""
+    with srv.db() as conn:
+        n = inbox.create_item(conn, {"type": "lgtm", "summary": "lgtm wanted on oss-test-infra #3348", "session": "rm",
+                                     "pr": 3348, "repo": "GoogleCloudPlatform/oss-test-infra",
+                                     "body": "## Background\nClean."}, "2026-12-02T10:00:00Z")
+    h = srv.login()
+    status, _, body = srv.request("GET", f"/api/items/I-{n}", headers=h)
+    assert status == 200 and body["repo"] == "GoogleCloudPlatform/oss-test-infra"
+    status, _, body = srv.request("POST", f"/api/items/I-{n}/approve", {"confirm": True, "head": HEAD}, headers=h)
+    assert status == 400 and "oss-test-infra" in body["error"]
+    assert fake_lgtm.approvals == []
+
+
+def test_item_repo_is_validated_and_stored(srv):
+    assert inbox.validate_ask({"type": "notice", "summary": "x", "body": "## Background\ny", "repo": "nope"}) == \
+        ["repo must be owner/name"]
+    with srv.db() as conn:
+        n = inbox.create_item(conn, {"type": "notice", "summary": "x", "body": "## Background\ny", "pr": 7,
+                                     "repo": "a/b"}, "2026-12-02T10:00:00Z")
+        assert inbox.get_item(conn, n)["repo"] == "a/b"
+        m = inbox.create_item(conn, {"type": "notice", "summary": "x", "body": "## Background\ny"}, "2026-12-02T10:00:00Z")
+        assert inbox.get_item(conn, m)["repo"] is None
+
+
+def test_an_lgtm_item_for_another_repo_does_not_cover_the_configured_repos_row():
+    items = [{"id": 1, "type": "lgtm", "pr": 5, "repo": "a/b", "status": "open", "session": "x"}]
+    att = [{"id": "y:lgtm-wanted:5", "kind": "lgtm-wanted", "pr": 5, "session": "y", "what": "lgtm wanted on #5"}]
+    assert [i["id"] for i in inbox.merge_attention(items, att)] == [1, "A:y:lgtm-wanted:5"]
