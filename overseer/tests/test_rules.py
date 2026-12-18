@@ -81,6 +81,7 @@ def test_message_is_none_when_current_and_names_the_version_otherwise():
     assert m.startswith("RULE v5: apply these changes") and "rule 2 now reads: two, revised" in m and m.endswith("rules: line is 5.")
     m = R.message(text, 3, "rules.md")
     assert "Reread rules.md in full" in m
+    assert "no longer apply" not in m and "keeps its number" in m    # numbers survive a reset
 
 
 def test_changelog_survives_edits_and_stays_last():

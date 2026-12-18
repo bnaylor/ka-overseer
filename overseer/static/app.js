@@ -37,6 +37,10 @@
   const AUTHOR_IN_SUMMARY = /\(([A-Za-z0-9][A-Za-z0-9-]{0,38})\)/;
   function setSummary(node, it) {
     const text = it.summary || "(no summary)";
+    // Rebuilt only when the text changes: replacing the nodes on every poll would drop a selection the
+    // human is copying from.
+    if (node.dataset.text === text + "\u0000" + it.type) return;
+    node.dataset.text = text + "\u0000" + it.type;
     const m = it.type === "lgtm" ? AUTHOR_IN_SUMMARY.exec(text) : null;
     if (!m) { node.replaceChildren(...refNodes(text)); return; }
     node.replaceChildren(...refNodes(text.slice(0, m.index) + "("), el("span", {class: "author"}, m[1]),
@@ -239,9 +243,14 @@
   let repo = "";
   let firstLoad = true;
 
-  function prUrl(pr) {
-    if (!/^\d+$/.test(String(pr)) || !/^[\w.-]+\/[\w.-]+$/.test(repo)) return null;
-    return "https://github.com/" + repo + "/pull/" + pr;
+  // An item for a PR outside the configured repo carries its own `repo`; #N there is a different PR.
+  function prUrl(pr, itemRepo) {
+    const rp = itemRepo || repo;
+    if (!/^\d+$/.test(String(pr)) || !/^[\w.-]+\/[\w.-]+$/.test(rp)) return null;
+    return "https://github.com/" + rp + "/pull/" + pr;
+  }
+  function prLabel(pr, itemRepo) {
+    return (itemRepo && itemRepo !== repo ? itemRepo.split("/")[1] : "") + "#" + pr;
   }
 
   function dirty(r) {
@@ -402,7 +411,12 @@
     h.head = el("div", {class: "head", role: "button", tabindex: "0", "aria-expanded": "false"},
       el("span", {class: "chev", "aria-hidden": "true"}, "▸"), h.marker, h.iid, h.summary, h.flags, h.session,
       h.pr, h.expiry, h.age);
-    h.head.addEventListener("click", () => toggle(r));
+    h.head.addEventListener("click", () => {
+      // The end of a drag-select over the summary is also a click: keep the row open so the text can be copied.
+      const sel = typeof getSelection === "function" ? getSelection() : null;
+      if (sel && !sel.isCollapsed && h.head.contains(sel.anchorNode)) return;
+      toggle(r);
+    });
     h.head.addEventListener("keydown", (ev) => {
       if (ev.target === h.head && (ev.key === "Enter" || ev.key === " ")) {
         ev.preventDefault();
@@ -430,11 +444,11 @@
     h.iid.title = it.bare ? "raised automatically from state.json" : "";
     setSummary(h.summary, it);
     h.session.textContent = it.session || "";
-    const url = prUrl(it.pr);
+    const url = prUrl(it.pr, it.repo);
     h.pr.hidden = !url;
     if (url) {
       h.pr.href = url;
-      h.pr.textContent = "#" + it.pr;
+      h.pr.textContent = prLabel(it.pr, it.repo);
     }
     h.expiry.replaceChildren();
     if (it.type === "veto" && it.expires) h.expiry.append(tsEl(it.expires, "exp"));
@@ -497,8 +511,8 @@
     const meta = el("p", {class: "meta"}, (TYPES[type] || ["", String(type)])[1]);
     if (!d.bare) meta.append(" ", String(d.id));
     if (d.session) meta.append(" · session ", el("strong", null, String(d.session)));
-    const url = prUrl(d.pr);
-    if (url) meta.append(" · ", el("a", {href: url, target: "_blank", rel: "noopener noreferrer"}, "PR #" + d.pr));
+    const url = prUrl(d.pr, d.repo);
+    if (url) meta.append(" · ", el("a", {href: url, target: "_blank", rel: "noopener noreferrer"}, "PR " + prLabel(d.pr, d.repo)));
     if (d.created || d.since) meta.append(" · raised ", tsEl(d.created || d.since));
     if (type === "veto" && d.expires) meta.append(" · goes ahead unless vetoed; ", tsEl(d.expires, "exp"));
 
