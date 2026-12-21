@@ -346,3 +346,20 @@ def test_close_validates_reason_and_says_why(tmp_path, monkeypatch, capsys):
     assert run(d, ["close", "I-1", "done"], monkeypatch) == 0
     assert run(d, ["close", "I-1", "done"], monkeypatch) == 1
     assert "already closed: I-1 (done)" in capsys.readouterr().err
+
+
+def test_close_drops_waits_that_name_only_closed_items(tmp_path, monkeypatch):
+    """A waiting row naming I-1 would surface as a bare notice once I-1 closes."""
+    d = setup(tmp_path, monkeypatch)
+    run(d, ["ask"], monkeypatch, ASK)                                     # I-1
+    run(d, ["ask"], monkeypatch, dict(ASK, summary="another question"))  # I-2
+    for who, what in (("a", "I-1 (rec B)"), ("b", "I-1 and I-2"), ("c", "a real question")):
+        assert run(d, ["attention", who, "waiting-human", "-", what], monkeypatch) == 0
+    p = Path(d) / "state.json"
+    st = S.load_state(p)
+    for i in st["attention"]:
+        i["manual"] = False                     # as a report would raise them
+    S.save_state(st, p)
+    assert run(d, ["close", "I-1", "done"], monkeypatch) == 0
+    left = {i["session"] for i in S.load_state(p)["attention"]}
+    assert left == {"b", "c"}                   # b still names the open I-2; c names no item
