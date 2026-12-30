@@ -372,13 +372,18 @@ const findText = (root, sel, text) => root.querySelectorAll(sel).find((n) => n.t
   await flush();
   assert.ok(!srv.posts.some((p) => p.path.endsWith("/approve")), "first click only arms");
   assert.strictEqual(approveBtn.textContent, "Approve anyway");
+  // the note box goes with Approve (to the Overseer); an unrecorded approval keeps it
+  const ta5 = li5.querySelectorAll("textarea")[0];
+  assert.ok(ta5.getAttribute("placeholder").includes("go with Approve"));
+  ta5.value = "watch the scroll jump";
   srv.approveResp = [200, {approved: true, recorded: false, text: "approved #77 at aaaaaaaa", reason: "item closed"}];
   approveBtn.click();
   await flush();
   const ap = srv.posts.pop();
-  assert.deepStrictEqual(ap.body, {confirm: true, head: LONG_SHA});
+  assert.deepStrictEqual(ap.body, {confirm: true, head: LONG_SHA, note: "watch the scroll jump"});
   assert.strictEqual(ap.headers["X-CSRF"], "tok");
   assert.ok(findText(li5, ".result", "WAS approved on GitHub"));
+  assert.strictEqual(ta5.value, "watch the scroll jump", "an unrecorded approval keeps the note");
 
   // the not-woken banner
   srv.listing = listing([lg, i4, i3], Object.assign({}, WAKE, {path: "tmux", ok: false, ts: Date.now() / 1000, unwoken: true, error: "no pane"}));
