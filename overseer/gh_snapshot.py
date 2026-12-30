@@ -122,6 +122,14 @@ NOT_HUMAN = {l for l in (GATING_BOT, ADVISORY_BOT, "github-actions", *CFG.get("n
 TRUSTED_ASSOCIATIONS = {"OWNER", "MEMBER", "COLLABORATOR"}
 SESSION_POST = re.compile(CFG["session_post_pattern"]) if CFG.get("session_post_pattern") else None
 BLOCKING = re.compile(r"\bblock(s|ing|er|ers)?\b|\bmust\b|\bbefore (merge|merging|lgtm)\b", re.I)
+# "nothing blocks", "no blockers", "non-blocking", "doesn't block": a review saying it does NOT block.
+# Removed before BLOCKING is read, so a "must" or a plain "blocks" elsewhere in the body still counts.
+NOT_BLOCKING = re.compile(r"\b(?:nothing|no|not|never|doesn'?t|does not|don'?t|won'?t|isn'?t|aren'?t)\s+(?:\w+\s+){0,2}?"
+                          r"block(?:s|ing|er|ers)?\b|\bnon-?blocking\b", re.I)
+
+
+def _blocks(body):
+    return bool(BLOCKING.search(NOT_BLOCKING.sub(" ", body)))
 
 
 def human_blocker(pr):
@@ -130,6 +138,12 @@ def human_blocker(pr):
     reads 0 and the owner would otherwise report the PR lgtm-ready.  Keeps no review text: the result
     reaches an agent session, and quoting a reviewer's words there would be prompt injection."""
     last_commit = max((c.get("committedDate") or "" for c in pr.get("commits") or []), default="")
+    # A reviewer's later APPROVED review settles their own earlier ask.
+    approved_at = {}
+    for r in pr.get("reviews") or []:
+        if r.get("state") == "APPROVED":
+            login = (r.get("author") or {}).get("login") or ""
+            approved_at[login] = max(approved_at.get(login, ""), r.get("submittedAt") or "")
     found = None
     for r in pr.get("reviews") or []:
         login = (r.get("author") or {}).get("login") or ""
@@ -143,7 +157,9 @@ def human_blocker(pr):
         body = r.get("body") or ""
         if APPROVES.search(body):
             continue
-        if r.get("state") == "CHANGES_REQUESTED" or (r.get("state") == "COMMENTED" and BLOCKING.search(body)):
+        if approved_at.get(login, "") > at:
+            continue
+        if r.get("state") == "CHANGES_REQUESTED" or (r.get("state") == "COMMENTED" and _blocks(body)):
             if found is None or at > found["at"]:
                 found = {"login": login, "at": at, "state": r.get("state"), "url": pr.get("url")}
     # A reviewer can also block in a plain PR comment, which has no review state and no thread.
@@ -155,7 +171,9 @@ def human_blocker(pr):
         if at <= last_commit or c.get("authorAssociation") not in TRUSTED_ASSOCIATIONS:
             continue
         body = c.get("body") or ""
-        if (SESSION_POST and SESSION_POST.search(body)) or APPROVES.search(body) or not BLOCKING.search(body):
+        if (SESSION_POST and SESSION_POST.search(body)) or APPROVES.search(body) or not _blocks(body):
+            continue
+        if approved_at.get(login, "") > at:
             continue
         if found is None or at > found["at"]:
             found = {"login": login, "at": at, "state": "COMMENT", "url": pr.get("url")}
