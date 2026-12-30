@@ -295,6 +295,34 @@ def test_approve_needs_confirm_then_approves(srv, fake_lgtm, no_wake):
     assert srv.request("POST", f"/api/items/I-{n}/approve", {"confirm": "yes", "head": HEAD}, headers=h)[0] == 400
 
 
+def test_approve_records_note_not_on_github(srv, fake_lgtm, no_wake):
+    """A note typed in the lgtm card's box goes with the approval to the Overseer; GitHub's review body stays fixed."""
+    n = _lgtm_item(srv)
+    h = srv.login()
+    status, _, body = srv.request("POST", f"/api/items/I-{n}/approve",
+                                  {"confirm": True, "head": HEAD, "note": "  file a follow-up for the scroll jump  "},
+                                  headers=h)
+    assert status == 200, body
+    assert fake_lgtm.approvals[0][4] == srv.app.cfg["lgtm_body"]
+    with srv.db() as conn:
+        r = inbox.get_item(conn, n)["replies"][0]
+    assert r["text"] == "approved #3348 at bbbbbbbb (head aaaaaaaa)\n\nNote: file a follow-up for the scroll jump"
+    assert srv.app.verify(r, r["sig"]) is True
+    assert body["text"] == r["text"]
+    for bad in (7, ["x"]):
+        assert srv.request("POST", f"/api/items/I-{n}/approve", {"confirm": True, "head": HEAD, "note": bad},
+                           headers=h)[0] == 400, bad
+
+
+def test_approve_blank_note_adds_nothing(srv, fake_lgtm, no_wake):
+    n = _lgtm_item(srv)
+    h = srv.login()
+    assert srv.request("POST", f"/api/items/I-{n}/approve", {"confirm": True, "head": HEAD, "note": "   "},
+                       headers=h)[0] == 200
+    with srv.db() as conn:
+        assert inbox.get_item(conn, n)["replies"][0]["text"] == "approved #3348 at bbbbbbbb (head aaaaaaaa)"
+
+
 def test_approve_blocked_merged(srv, fake_lgtm):
     fake_lgtm.raw["pr"]["state"] = "MERGED"
     n = _lgtm_item(srv)

@@ -238,6 +238,7 @@
     decision: "A free-form reply, or a note to go with the option you choose",
     veto: "An optional note to go with Ack or Veto, or a free-form reply",
     notice: "An optional note to go with Ack, or a free-form reply",
+    lgtm: "An optional note to go with Approve (it reaches the Overseer, not GitHub), or a free-form reply",
   };
   const rows = new Map(); // item id ("I-3" or "A:<attention id>") -> row
   let repo = "";
@@ -1044,9 +1045,12 @@
     try {
       const body = {confirm: lg.armed, head: lg.head};
       if (isBare(r)) body.since = r.shownSince;
+      const note = r.ta ? noteOf(r) : undefined; // the note box goes with the approval, as with a decision's choice
+      if (note !== undefined) body.note = note;
       const res = await api("POST", "/api/items/" + enc(r.id) + "/approve", body);
       lg.approved = true;
       lg.armed = false;
+      if (note !== undefined && res.recorded && r.ta.value === note) r.ta.value = "";
       lg.result.hidden = false;
       if (res.recorded) {
         lg.result.className = "result good";

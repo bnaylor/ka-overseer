@@ -552,7 +552,7 @@ class App:
                 self._summaries[(pr, f["head"])] = summary
         return summary
 
-    def approve(self, item_ref, confirm, head, shown_since=None):
+    def approve(self, item_ref, confirm, head, shown_since=None, note=None):
         """Approve the PR of a live lgtm item as the human, at the head the page showed (`head`, full SHA):
         refuse if the PR has moved since, refuse on blockers, ask again on warnings. For a bare "A:" ref,
         `shown_since` is the version the page showed; refuse before GitHub if the entry has moved on."""
@@ -576,6 +576,8 @@ class App:
             text = f"approved #{pr} at {res['commit'][:8]}"
             if res["commit"] != res["head"]:
                 text += f" (head {res['head'][:8]})"
+            if note and note.strip():  # the human's note reaches the Overseer only; the GitHub review body is fixed
+                text += f"\n\nNote: {note.strip()}"
             # GitHub has approved by now. If the item closed, or a bare item's attention entry changed or was
             # swept, during the gh calls, that must not read as a refusal: report it approved but unrecorded.
             try:
@@ -882,14 +884,16 @@ class _Handler(BaseHTTPRequestHandler):
     @route("POST", "/api/items/([^/]+)/approve")
     def api_approve(self, ref):
         b = self._body()
-        confirm, head, since = b.get("confirm", False), b.get("head"), b.get("since")
+        confirm, head, since, note = b.get("confirm", False), b.get("head"), b.get("since"), b.get("note")
         if not isinstance(confirm, bool):
             raise BadRequest("confirm must be true or false")
+        if note is not None and not isinstance(note, str):
+            raise BadRequest("note must be text")
         if not (isinstance(head, str) and head):
             raise BadRequest("head (the full head SHA shown) is required")
         if ref.startswith("A:") and not isinstance(since, str):
             raise BadRequest("approving a bare item needs the since it was shown")
-        self._json(200, self.app.approve(ref, confirm, head, shown_since=since))
+        self._json(200, self.app.approve(ref, confirm, head, shown_since=since, note=note))
 
     @route("GET", "/api/events")
     def api_events(self):
