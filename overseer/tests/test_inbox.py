@@ -71,6 +71,36 @@ def test_reply_marks_answered_and_closed_refuses(conn):
         inbox.add_reply(conn, 1, "text", NOW, text="late")
 
 
+def cmd_ask(n=2):
+    return ask(type="command", options=None, recommended=None, recommended_why=None,
+               commands=[{"cmd": f"step{i}", "why_human": "needs your login"} for i in range(1, n + 1)])
+
+
+def run_rec(step, exit_code=0, timed_out=False):
+    return {"step": step, "cmd": f"step{step}", "exit_code": exit_code, "timed_out": timed_out,
+            "tail": "", "note": None}
+
+
+def test_command_item_stays_open_until_its_last_step_succeeds(conn):
+    """A passing step 1 used to move a two-step command item to "answered", out of the human's waiting list,
+    before step 2 had run."""
+    inbox.create_item(conn, cmd_ask(2), NOW)
+    inbox.add_reply(conn, 1, "run", NOW, run=run_rec(1))
+    assert inbox.get_item(conn, 1)["status"] == "open"
+    inbox.add_reply(conn, 1, "run", NOW, run=run_rec(2, exit_code=1))
+    assert inbox.get_item(conn, 1)["status"] == "open"  # a failed last step can be run again
+    inbox.add_reply(conn, 1, "run", NOW, run=run_rec(2, timed_out=True))
+    assert inbox.get_item(conn, 1)["status"] == "open"
+    inbox.add_reply(conn, 1, "run", NOW, run=run_rec(2))
+    assert inbox.get_item(conn, 1)["status"] == "answered"
+
+
+def test_command_item_text_reply_still_marks_answered(conn):
+    inbox.create_item(conn, cmd_ask(2), NOW)
+    inbox.add_reply(conn, 1, "text", NOW, text="not now")
+    assert inbox.get_item(conn, 1)["status"] == "answered"
+
+
 def test_sign_verify_roundtrip_and_tamper(conn):
     inbox.create_item(conn, ask(), NOW)
     r = inbox.add_reply(conn, 1, "text", NOW, text="go", run={"step": 1})
