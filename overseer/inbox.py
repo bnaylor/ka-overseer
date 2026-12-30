@@ -208,16 +208,31 @@ def list_items(conn, statuses=("open", "answered")):
     return [_decode(r) for r in rows]
 
 
+def _reply_answers(item, kind, run):
+    """Whether a reply moves an open item to "answered". A run of a command step does so only when it is the
+    item's last step and it succeeded: an earlier step, or a failed or timed-out one, leaves the item in the
+    human's waiting list, where the remaining steps are still to be run."""
+    if kind != "run" or not isinstance(run, dict):
+        return True
+    try:
+        steps = len(json.loads(item["commands"] or "[]"))
+    except (TypeError, ValueError):
+        steps = 0
+    ok = run.get("exit_code") == 0 and not run.get("timed_out")
+    return ok and (steps == 0 or run.get("step") == steps)
+
+
 def add_reply(conn, n, kind, now, *, option=None, text=None, run=None, key=None, context=None,
               allow_closed=False):
     """With key, the row is signed in the same transaction as the insert: no reader ever sees it unsigned.
     context is the item as the human saw it (type, session, pr, summary, attention_id); it is signed too.
     allow_closed records a follow-up on a closed item without reopening it."""
-    item = conn.execute("SELECT status FROM items WHERE id = ?", (n,)).fetchone()
+    item = conn.execute("SELECT status, commands FROM items WHERE id = ?", (n,)).fetchone()
     if item is None:
         raise KeyError(n)
     if item["status"] == "closed" and not allow_closed:
         raise ClosedItem(display_id(n))
+    answers = _reply_answers(item, kind, run)
     try:
         cur = conn.execute("INSERT INTO replies(item_id, ts, kind, option, text, run, context) VALUES(?,?,?,?,?,?,?)",
                            (n, now, kind, option, text, None if run is None else json.dumps(run),
@@ -226,7 +241,11 @@ def add_reply(conn, n, kind, now, *, option=None, text=None, run=None, key=None,
         if key is not None:
             row = _decode_reply(conn.execute("SELECT * FROM replies WHERE id = ?", (rid,)).fetchone())
             conn.execute("UPDATE replies SET sig = ? WHERE id = ?", (sign(key, row), rid))
-        conn.execute("UPDATE items SET status = 'answered', updated = ? WHERE id = ? AND status = 'open'", (now, n))
+        if answers:
+            conn.execute("UPDATE items SET status = 'answered', updated = ? WHERE id = ? AND status = 'open'",
+                         (now, n))
+        else:
+            conn.execute("UPDATE items SET updated = ? WHERE id = ?", (now, n))
         _bump(conn)
         conn.commit()
     except BaseException:
