@@ -199,6 +199,38 @@ def test_human_blocker_finds_a_body_only_block_after_the_last_commit():
     assert G.human_blocker(pr) is not None
 
 
+def test_human_blocker_reads_a_negated_block_as_clear():
+    """#1946's minder review said "looks solid, nothing blocks" and was raised as a blocker."""
+    def pr(body):
+        return {"commits": [{"committedDate": "2026-10-20T10:00:00Z"}],
+                "reviews": [{"author": {"login": "alice"}, "authorAssociation": "MEMBER", "state": "COMMENTED",
+                             "submittedAt": "2026-10-21T00:00:00Z", "body": body}]}
+    for clear in ("Usability check: looks solid, nothing blocks from a usability standpoint.",
+                  "No blockers. Ready for Brian.", "Two non-blocking nits.", "This doesn't block the merge.",
+                  "Nothing here blocks."):
+        assert G.human_blocker(pr(clear)) is None, clear
+    for blocking in ("One item blocks the merge.", "Nothing else, but this must be fixed.",
+                     "No tests for X; that blocks.", "nothing blocks, except the race, which blocks merging"):
+        assert G.human_blocker(pr(blocking)) is not None, blocking
+
+
+def test_human_blocker_is_settled_by_the_same_reviewers_later_approval():
+    pr = {"commits": [{"committedDate": "2026-10-20T10:00:00Z"}],
+          "reviews": [{"author": {"login": "alice"}, "authorAssociation": "MEMBER", "state": "COMMENTED",
+                       "submittedAt": "2026-10-21T00:00:00Z", "body": "This must be fixed."}],
+          "comments": [{"author": {"login": "bob"}, "authorAssociation": "MEMBER",
+                        "createdAt": "2026-10-21T01:00:00Z", "body": "This blocks."}]}
+    assert G.human_blocker(pr)["login"] == "bob"
+    pr["reviews"].append({"author": {"login": "bob"}, "authorAssociation": "MEMBER", "state": "APPROVED",
+                          "submittedAt": "2026-10-21T02:00:00Z", "body": "lgtm"})
+    assert G.human_blocker(pr)["login"] == "alice"        # bob's approval settles only bob's own ask
+    pr["reviews"].append({"author": {"login": "alice"}, "authorAssociation": "MEMBER", "state": "APPROVED",
+                          "submittedAt": "2026-10-20T23:00:00Z", "body": "lgtm"})
+    assert G.human_blocker(pr)["login"] == "alice"        # an approval BEFORE the ask settles nothing
+    pr["reviews"][-1]["submittedAt"] = "2026-10-21T03:00:00Z"
+    assert G.human_blocker(pr) is None
+
+
 def test_human_blocker_skips_bots_and_configured_non_humans(monkeypatch):
     def review(login):
         return {"commits": [], "reviews": [{"author": {"login": login}, "authorAssociation": "MEMBER", "state": "CHANGES_REQUESTED",
